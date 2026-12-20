@@ -1,80 +1,36 @@
-package command
+// Package config implements the "config" command, which reads and writes the
+// repository username. The underlying storage lives in the repo package.
+package config
 
 import (
-	"bufio"
 	"fmt"
-	"go-vcs/file"
-	"log"
-	"os"
-	"path/filepath"
 	"strings"
+
+	"go-vcs/repo"
 )
 
-var TargetDir string
-var CommitDir string
-
-func Run(args []string) {
-	if len(args) > 1 {
-		SetUsername(args[1])
-	}
-	PrintUsername()
-}
-
-func CreateSystemFiles() {
-	currentDir, err := os.Getwd()
-	if err != nil {
-		log.Println(err)
-	}
-
-	TargetDir = filepath.Join(currentDir, "vcs")
-	CommitDir = filepath.Join(TargetDir, "commits")
-
-	if err := os.MkdirAll(TargetDir, os.ModePerm); err != nil {
-		log.Fatal(err)
-	}
-	if err := os.MkdirAll(CommitDir, os.ModePerm); err != nil {
-		log.Fatal(err)
-	}
-
-	file.Create(TargetDir, "config.txt")
-	file.Create(TargetDir, "index.txt")
-	file.Create(TargetDir, "log.txt")
-}
-
-func SetUsername(username string) {
-	data := []byte("username=" + username)
-	err := os.WriteFile(filepath.Join(TargetDir, "config.txt"), data, 0644)
-	if err != nil {
-		log.Fatal(err)
-	}
-}
-
-func GetUsername() string {
-	f, err := os.Open(filepath.Join(TargetDir, "config.txt"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		items := strings.Split(scanner.Text(), "=")
-		if items[0] == "username" {
-			return items[1]
+// Run handles the "config" command: with an argument it sets the username,
+// otherwise it prints the current one. args[0] is the command name; an optional
+// args[1] carries the username to store.
+func Run(r *repo.Repo, args []string) error {
+	if len(args) > 1 && args[1] != "" {
+		name := strings.TrimSpace(args[1])
+		if name == "" {
+			return fmt.Errorf("username must not be empty")
+		}
+		// The username is stored on a single line and read back as the value
+		// after the first "=", so embedded newlines would corrupt the config.
+		if strings.ContainsAny(name, "\n\r") {
+			return fmt.Errorf("username must not contain newlines")
+		}
+		if err := r.SetUsername(name); err != nil {
+			return err
 		}
 	}
-
-	if err := scanner.Err(); err != nil {
-		log.Fatal(err)
+	username, err := r.GetUsername()
+	if err != nil {
+		return err
 	}
-	return ""
-}
-
-func PrintUsername() {
-	username := GetUsername()
-	if username == "" {
-		fmt.Println("Please, tell me who you are.")
-	} else {
-		fmt.Printf("The username is %s.\n", username)
-	}
+	fmt.Println("The username is " + username + ".")
+	return nil
 }

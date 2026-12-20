@@ -1,2 +1,9 @@
+# Build artifacts
+/go-vcs
+
+# Local repository state created by go-vcs itself (runtime data, not source)
+/vcs/
+
+# OS / editor cruft
 .DS_Store
 .idea/
