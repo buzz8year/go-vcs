@@ -62,7 +62,8 @@ go-vcs reset --hard <commit>    # move the branch back, discarding later changes
 | `branch`   | List, create, and delete branches.                       |
 | `merge`    | Three-way merge of a branch or commit, with conflict markers; fast-forward when possible. |
 | `reset`    | Undo commits by moving the branch back (`--soft`/`--mixed`/`--hard`). |
-| `revert`   | Undo a commit by writing a new commit that applies its inverse. |
+| `revert`    | undo a commit by replaying its inverse as a new commit |
+| `gc`        | reclaim commits and objects no branch, HEAD, or the index can reach |
 
 ## How it works
 
@@ -73,18 +74,24 @@ it creates one in the current directory.
 ```
 vcs/
 ├── config.txt      # username=<name>
-├── index.txt       # tracked paths and their staged blob hashes
+├── log.txt                 # append-only history, one line per commit (gc trims it)
 ├── log.txt         # one commit per line
 ├── HEAD            # the commit the repository currently points at
 ├── branch          # the current branch name, or "detached"
-├── lock            # mandatory single-writer lock (flock + directory permissions)
+├── lock                    # advisory operation lock (gc'd, never read)
+├── objects/
+│   └── <2-hex>/<38-hex>    # content-addressed loose commit/tree/blob objects
+├── pack/
+│   ├── pack-<hex>.pack     # packed, zlib-compressed objects (gc rewrites them)
+│   └── pack-<hex>.idx      # pack index (offsets + sorted ids)
 ├── blobs/
-│   └── <hash>      # content-addressed staged file contents
+│   └── <commit-id>/        # the full file contents a commit showed
 ├── branches/
-│   └── <name>      # one file per branch: the commit id it points at
+│   ├── main                # tip commit id per branch
+│   └── ...
 └── commits/
-    └── <commit-id>/
-        └── ...     # file snapshots, preserving their relative paths
+    ├── <commit-id>/        # meta.txt + parents.txt + files.txt
+    └── ...
 ```
 
 ### Staged content
@@ -151,6 +158,41 @@ since been edited further on HEAD, revert reports a conflict and makes no
 change rather than clobbering the later work. Reverting a merge commit (no
 parent selection) is not supported.
 
+### Garbage collection: reclaiming what nothing can reach
+
+Because history is written append-only, removing a reference does not remove the
+data it pointed at: deleting a branch, or resetting one back, leaves the commits
+that only that branch could reach sitting in `log.txt` and in the object store
+forever. `gc` is the one command that deletes. It computes the set of commits
+reachable from the transitive parent links of **every branch tip and `HEAD`**,
+expands each reachable commit to the trees and blobs its tree lists (walking
+subtrees recursively), and then drops everything no reference can reach — the dead
+lines from `log.txt`, the unreachable loose objects under `objects/`, and any
+packfile that holds nothing live.
+
+The index is a reachability root in its own right: content staged for a commit
+that has not been made yet is reachable through `index.txt`, never through a
+commit, so `gc` keeps those blobs. A `gc` that collected pending work would be a
+data-loss bug, not a cleanup. Likewise `gc` never deletes a commit a branch or
+`HEAD` still names, even if that commit's object cannot be read — a dangling
+reference is reported and kept, never treated as garbage or fatal.
+
+A packfile is immutable and objects inside it may be stored as deltas against
+other objects in the same pack, so `gc` cannot simply delete one entry. When a
+pack holds dead objects it **rebuilds** it: it reads the surviving objects out as
+full, undeltified content and writes them into a fresh packfile, then removes the
+old one; a pack whose every object is dead is deleted outright. `log.txt` is
+rewritten atomically (`storage/file.WriteAtomic`) to keep only the reachable
+commit lines, so the log and the object store stay consistent even if the process
+is interrupted mid-sweep. `--dry-run` (`-n`) computes and prints the whole plan
+without touching a single file, so you can preview the reclamation first;
+`--verbose` (`-v`) lists the specific ids it removed.
+
+Unlike git, go-vcs has no reflog, so there is no grace period: `gc` collects
+unreachable objects immediately, and once they are gone they cannot be recovered.
+Keep a branch you might want back, or run `gc --dry-run` before a real sweep.
+
+
 ## Design
 
 The code is split into focused, global-free packages:
@@ -161,7 +203,7 @@ The code is split into focused, global-free packages:
 - `storage/pack`   — packfile read/write for the compressed object store.
 - `storage/repo`   — the repository model: paths, state files, branches, HEAD, locking.
 - `core/linediff`  — line-level unified diff computation and three-way line merge (`MergeLines`), pure algorithm, no repo dependencies.
-- `core/*`         — the core logic, one package per verb (`add`, `commit`, `log`, `checkout`, `branch`, `merge`, `diff`, `status`, `config`, `init`, `reset`, `revert`).
+- `core/*`         — the core logic, one package per verb (`add`, `commit`, `log`, `checkout`, `branch`, `merge`, `diff`, `status`, `config`, `init`, `reset`, `revert`, `gc`).
 - `cli/cli*`       — the CLI layer, one package per command: argument parsing and user-facing output, delegating the work to the matching `core/*` package.
 - `command`        — the command registry and dispatcher definitions.
 - `main`           — repository discovery, per-process locking, dispatch, and exit codes.
@@ -199,13 +241,17 @@ merges, staged vs working diffs, and locking. An end-to-end test drives the
 real command handlers through init → add → commit → log → checkout → untrack
 and through a full branch/merge/conflict-resolve lifecycle. Reset/undo
 coverage drives `reset` in its soft, mixed, and hard modes and `revert` on
-last, older, conflicting, and dirty-tree cases.
+last, older, conflicting, and dirty-tree cases. Garbage-collection coverage
+drives `gc` over a deleted branch tip (its commits reclaimed from `log.txt` and
+the object store), keeps staged-but-uncommitted blobs via the index root, honours
+`--dry-run`, and repacks a packfile that holds dead objects.
 
 ## Limitations
 
-- The log is a single append-only text file; there is no packfile, object
-  compression, or garbage collection, so deleted branch tips leave their
-  commits in `log.txt` and `commits/` forever.
+- `gc` reclaims unreachable commits, objects, log lines, and packfiles, but there
+  is no reflog and no grace period: it collects what nothing can reach the moment
+  you run it, so a commit dropped by a reset or a deleted branch is unrecoverable
+  afterwards. Run `gc --dry-run` first to preview the sweep.
 - Merging is line-level, not hunk-aware: two branches editing different lines
   of the same file merge cleanly, and only the lines both sides changed
   differently conflict. But a side's change that overlaps the other's changed
@@ -247,7 +293,12 @@ The code is hardened against malformed and hostile input:
 - **Input sanitisation.** Commit messages and usernames may not contain
   newlines (each is stored on a single line), and blank commit messages are
   rejected.
-- **Crash safety.** `HEAD`, the config file, the branch file, the index, and
+  rather than silently guessing a parent commit. Likewise, `checkout` refuses a
+  dirty working tree instead of silently overwriting your edits.
+- `gc` is conservative by construction: it only ever deletes what no branch, HEAD,
+  or staged index entry can reach, it keeps a dangling reference's commit even when
+  that object can't be read, and it rewrites `log.txt` atomically — so an
+  interrupted sweep leaves a consistent repository rather than half a history.
   written files are updated atomically (temp file + rename), so an interrupted
   command cannot leave a half-written state file that breaks every later
   command.
@@ -273,4 +324,10 @@ Verified
 • go build ./..., go vet ./..., gofmt — clean.
 • go test ./... and go test -race — all 15 packages pass, including the e2e lifecycle tests.
 • Live smoke test with the built binary: init → config → add → commit (2 files) → modify → commit → branch → checkout → merge (fast-forward) → revert → reset --hard → diff. Storage confirmed: 10 loose objects, vcs/commits/ empty (no full copies).
-• `branch -d` removes the branch ref and does prune its commits.
+• `branch -d` removes the branch ref; `gc` is what prunes the commits and objects it orphaned (see Garbage collection).
+
+Garbage collection (gc/) — the append-only writer's counterpart:
+• `gc` walks every commit reachable from any branch tip, `HEAD`, and the staged blobs in `index.txt`, then deletes the unreachable ones: dead lines from `log.txt`, unreachable loose objects under `objects/`, and dead objects inside packfiles (by rebuilding the pack from only the live objects, or dropping a wholly-dead pack).
+• The index is a reachability root, so staged-but-uncommitted content is never collected; a commit named by a ref is kept even if its object can't be read (dangling refs reported, not fatal).
+• `--dry-run`/`-n` previews the plan without touching files; `--verbose`/`-v` lists the ids removed. `log.txt` is rewritten atomically.
+• `core/gc` holds the reachability walk and sweeps; `cli/cligc` parses flags and prints the report; wired into `command/`. Tests cover deleted-branch reclaim, index-rooted staged blobs, `--dry-run`, and pack repacking.

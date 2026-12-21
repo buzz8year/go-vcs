@@ -11,6 +11,7 @@ import (
 	"go-vcs/cli/clicommit"
 	"go-vcs/cli/cliconfig"
 	"go-vcs/cli/clidiff"
+	"go-vcs/cli/cligc"
 	"go-vcs/cli/cliinit"
 	"go-vcs/cli/clilog"
 	"go-vcs/cli/climerge"
@@ -44,6 +45,7 @@ var commands = []Command{
 	{Name: "reset", Description: "Undo commits by moving the branch back (--soft/--mixed/--hard).", Handler: clireset.Run},
 	{Name: "revert", Description: "Undo a commit by writing a new commit that inverts it.", Handler: clirevert.Run},
 	{Name: "diff", Description: "Show staged changes (diff --worktree: working vs staged).", Handler: clidiff.Run},
+	{Name: "gc", Description: "Reclaim commits and objects no branch, HEAD, or the index can reach.", Handler: cligc.Run},
 }
 
 // Get returns the command at index i.
