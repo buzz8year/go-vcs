@@ -2,7 +2,6 @@ package clicheckout
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +9,12 @@ import (
 	"go-vcs/core/commit"
 	"go-vcs/storage/repo"
 )
+
+// These tests cover only the CLI layer: argument parsing, target resolution
+// (commit id vs. branch vs. -b), and the -b branch-creation validation. The
+// switch semantics themselves — working-tree/index rebuild, HEAD/branch
+// recording, dirty refusal, untracked preservation, commit existence — live in
+// core/checkout/checkout_test.go.
 
 func setup(t *testing.T) *repo.Repo {
 	t.Helper()
@@ -27,14 +32,13 @@ func setup(t *testing.T) *repo.Repo {
 
 func write(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// stageAndCommit stages the named files (already written under the working
+// tree) and records a commit, returning the new commit id.
 func stageAndCommit(t *testing.T, r *repo.Repo, message string, paths ...string) string {
 	t.Helper()
 	for _, p := range paths {
@@ -49,160 +53,90 @@ func stageAndCommit(t *testing.T, r *repo.Repo, message string, paths ...string)
 	return id
 }
 
-func TestRestoresAndSetsHEAD(t *testing.T) {
+func TestUsageErrors(t *testing.T) {
+	r := setup(t)
+	// No target at all.
+	if err := Run(r, []string{"checkout"}); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Fatalf("expected usage error with no target, got %v", err)
+	}
+	// More than one target.
+	if err := Run(r, []string{"checkout", "a", "b"}); err == nil || !strings.Contains(err.Error(), "only one branch or commit") {
+		t.Fatalf("expected 'only one' error for two targets, got %v", err)
+	}
+	// -b without a branch name.
+	if err := Run(r, []string{"checkout", "-b"}); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Fatalf("expected usage error for '-b' with no name, got %v", err)
+	}
+}
+
+func TestSwitchToMissingBranchRejected(t *testing.T) {
 	r := setup(t)
 	write(t, "a.txt", "A")
-	firstID := stageAndCommit(t, r, "init", "a.txt")
-	write(t, "a.txt", "modified")
-	secondID := stageAndCommit(t, r, "next", "a.txt")
-	if secondID == firstID {
-		t.Fatal("second commit should differ")
-	}
-
-	if err := Run(r, []string{"checkout", firstID}); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile("a.txt"); string(b) != "A" {
-		t.Fatalf("a.txt not restored: %q", b)
-	}
-	head, _ := r.HEAD()
-	if head != firstID {
-		t.Fatalf("HEAD not updated: %q != %q", head, firstID)
-	}
-	branch, _ := r.Branch()
-	if branch != repo.DetachedBranch {
-		t.Fatalf("checkout by id should detach, branch=%q", branch)
+	stageAndCommit(t, r, "first", "a.txt")
+	// Not a valid commit id and not a known branch.
+	if err := Run(r, []string{"checkout", "nope"}); err == nil || !strings.Contains(err.Error(), "invalid reference") {
+		t.Fatalf("expected 'invalid reference' for a missing branch, got %v", err)
 	}
 }
 
-func TestRejectsUncommittedChanges(t *testing.T) {
+func TestSwitchToInvalidCommitRejected(t *testing.T) {
 	r := setup(t)
 	write(t, "a.txt", "A")
-	firstID := stageAndCommit(t, r, "init", "a.txt")
-
-	// Staged but uncommitted work makes a switch destructive: refuse.
-	write(t, "c.txt", "NEW")
-	if err := add.AppendTrackedFile(r, "c.txt"); err != nil {
-		t.Fatal(err)
+	stageAndCommit(t, r, "first", "a.txt")
+	// Well-formed hex id, but no such commit exists.
+	if err := Run(r, []string{"checkout", "0000000000000000000000000000000000000000"}); err == nil || !strings.Contains(err.Error(), "not a commit") {
+		t.Fatalf("expected 'not a commit' for an absent commit, got %v", err)
 	}
-	err := Run(r, []string{"checkout", firstID})
-	if err == nil {
-		t.Fatal("expected refusal with staged changes")
-	}
-	if !strings.Contains(err.Error(), "local changes would be lost") {
-		t.Fatalf("error=%q, want local-changes message", err)
-	}
-
-	// A working edit that was never staged also blocks the switch.
-	if err := add.StageDeletion(r, "c.txt"); err != nil {
-		t.Fatal(err)
-	}
-	write(t, "a.txt", "dirty")
-	if err := Run(r, []string{"checkout", firstID}); err == nil {
-		t.Fatal("expected refusal with unstaged edits")
-	}
-	if b, _ := os.ReadFile("a.txt"); string(b) != "dirty" {
-		t.Fatalf("refused checkout must not touch the working file: %q", b)
+	// Malformed id (not a valid hex id) falls through to the branch path and
+	// is rejected as an invalid reference.
+	if err := Run(r, []string{"checkout", "deadbeefcafe"}); err == nil || !strings.Contains(err.Error(), "invalid reference") {
+		t.Fatalf("expected 'invalid reference' for a malformed id, got %v", err)
 	}
 }
 
-func TestCheckoutRemovesStaleFiles(t *testing.T) {
+func TestCheckoutNewBranchDuplicateRejected(t *testing.T) {
 	r := setup(t)
 	write(t, "a.txt", "A")
-	firstID := stageAndCommit(t, r, "init", "a.txt")
-	write(t, "c.txt", "NEW")
-	stageAndCommit(t, r, "with-c", "a.txt", "c.txt")
-
-	if err := Run(r, []string{"checkout", firstID}); err != nil {
+	stageAndCommit(t, r, "first", "a.txt")
+	if err := Run(r, []string{"checkout", "-b", "feature"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.ReadFile("c.txt"); !os.IsNotExist(err) {
-		t.Fatalf("c.txt should be removed when switching to a commit without it: %v", err)
-	}
-	entries, err := add.Load(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Path != "a.txt" {
-		t.Fatalf("index after checkout=%v, want only a.txt", entries)
+	if err := Run(r, []string{"checkout", "-b", "feature"}); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected 'already exists' error, got %v", err)
 	}
 }
 
-func TestUnknownCommitError(t *testing.T) {
+func TestCheckoutNewBranchWithoutCommitsRejected(t *testing.T) {
 	r := setup(t)
-	if err := Run(r, []string{"checkout", "deadbeef"}); err == nil {
-		t.Fatal("expected error for unknown commit")
+	if err := Run(r, []string{"checkout", "-b", "feature"}); err == nil || !strings.Contains(err.Error(), "doesn't point at any commits") {
+		t.Fatalf("expected an error when no commit exists yet, got %v", err)
 	}
 }
 
-func TestNestedRestore(t *testing.T) {
-	r := setup(t)
-	write(t, "src/a.txt", "SRC")
-	write(t, "lib/a.txt", "LIB")
-	id := stageAndCommit(t, r, "nested", "src/a.txt", "lib/a.txt")
-	write(t, "src/a.txt", "BBBB")
-	write(t, "lib/a.txt", "CCCC")
-	stageAndCommit(t, r, "nested-edited", "src/a.txt", "lib/a.txt")
-
-	if err := Run(r, []string{"checkout", id}); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile("src/a.txt"); string(b) != "SRC" {
-		t.Fatalf("src/a.txt=%q", b)
-	}
-	if b, _ := os.ReadFile("lib/a.txt"); string(b) != "LIB" {
-		t.Fatalf("lib/a.txt=%q", b)
-	}
-}
-
-func TestRunRejectsInvalidID(t *testing.T) {
-	r := setup(t)
-	for _, id := range []string{"", "../../evil", "not-a-commit-id", "0123456789abcdef0123456789abcdef012345!"} {
-		if err := Run(r, []string{"checkout", id}); err == nil {
-			t.Errorf("Run(checkout %q) = nil, want error for malformed target", id)
-		}
-	}
-}
-
-func TestCreateBranchAndSwitchBack(t *testing.T) {
+// TestCheckoutNewBranch checks the -b wiring: it creates the branch at the
+// current commit and switches to it. The subsequent switch is exercised in
+// detail by core/checkout; here we only assert the branch was created and is
+// current.
+func TestCheckoutNewBranch(t *testing.T) {
 	r := setup(t)
 	write(t, "a.txt", "A")
-	firstID := stageAndCommit(t, r, "init", "a.txt")
+	id := stageAndCommit(t, r, "first", "a.txt")
 
 	if err := Run(r, []string{"checkout", "-b", "feature"}); err != nil {
 		t.Fatal(err)
 	}
-	branch, _ := r.Branch()
+	tip, err := r.BranchTip("feature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tip != id {
+		t.Fatalf("feature tip=%q want %q", tip, id)
+	}
+	branch, err := r.Branch()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if branch != "feature" {
 		t.Fatalf("branch=%q, want feature", branch)
-	}
-	tip, _ := r.BranchTip("feature")
-	if tip != firstID {
-		t.Fatalf("feature tip=%q want %q", tip, firstID)
-	}
-
-	write(t, "a.txt", "B")
-	featureID := stageAndCommit(t, r, "on feature", "a.txt")
-
-	if err := Run(r, []string{"checkout", repo.DefaultBranch}); err != nil {
-		t.Fatal(err)
-	}
-	branch, _ = r.Branch()
-	if branch != repo.DefaultBranch {
-		t.Fatalf("branch=%q, want master", branch)
-	}
-	if b, _ := os.ReadFile("a.txt"); string(b) != "A" {
-		t.Fatalf("a.txt should be restored to A on master: %q", b)
-	}
-
-	if err := Run(r, []string{"checkout", "feature"}); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile("a.txt"); string(b) != "B" {
-		t.Fatalf("a.txt should be B on feature: %q", b)
-	}
-	head, _ := r.HEAD()
-	if head != featureID {
-		t.Fatalf("HEAD=%q want %q", head, featureID)
 	}
 }
