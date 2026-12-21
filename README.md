@@ -1,11 +1,11 @@
 # go-vcs
 
-A small, educational version-control system written in Go. It is a compact
-mini-git: it stages file contents into an *index*, snapshots the index into
-*commits*, and keeps a branching, linkable history you can inspect, check out,
+A compact version-control system written in Go. It is a mini-git implementation: 
+it stages file contents into an *index*, snapshots the index into *commits*, 
+and keeps a branching, linkable history you can inspect, check out,
 merge, and diff.
 
-It is intentionally simple — content lives in plain files, ids are SHA-256
+It is intentionally readable — content lives in plain files, ids are SHA-256
 hex, and the log is one line per commit — but it has real branches, merges,
 staged-content tracking, and per-process locking. The on-disk format stays
 compatible with existing repositories (legacy index rows and log lines are
@@ -155,14 +155,16 @@ parent selection) is not supported.
 
 The code is split into focused, global-free packages:
 
-- `file`     — low-level filesystem primitives (existence, line files, atomic writes, hashing).
-- `object`   — content-addressed blob store for staged file content.
-- `repo`     — the repository model: paths, state files, branches, HEAD, locking.
-- `linediff` — line-level unified diff computation and three-way line merge (`MergeLines`), pure algorithm, no repo dependencies.
-- `command/*` — one package per command (`add`, `commit`, `log`, `checkout`,
-  `branch`, `merge`, `diff`, `status`, `config`, `init`).
-- `command`  — the command registry and dispatcher definitions.
-- `main`     — argument parsing, repository discovery, locking, exit codes.
+- `storage/file`   — low-level filesystem primitives (existence, line files, atomic writes, hashing).
+- `storage/object` — content-addressed blob store for staged file content.
+- `storage/store`  — repository object storage: writing and reading loose objects.
+- `storage/pack`   — packfile read/write for the compressed object store.
+- `storage/repo`   — the repository model: paths, state files, branches, HEAD, locking.
+- `core/linediff`  — line-level unified diff computation and three-way line merge (`MergeLines`), pure algorithm, no repo dependencies.
+- `core/*`         — the core logic, one package per verb (`add`, `commit`, `log`, `checkout`, `branch`, `merge`, `diff`, `status`, `config`, `init`, `reset`, `revert`).
+- `cli/cli*`       — the CLI layer, one package per command: argument parsing and user-facing output, delegating the work to the matching `core/*` package.
+- `command`        — the command registry and dispatcher definitions.
+- `main`           — repository discovery, per-process locking, dispatch, and exit codes.
 
 Every command takes an explicit `*repo.Repo` and returns an `error`; nothing
 mutates process-wide state, which makes the packages easy to test.
@@ -253,9 +255,8 @@ The code is hardened against malformed and hostile input:
   staged or working changes would be lost; `commit` refuses when the index
   matches the base commit; conflicted merges never commit automatically.
 
-These guards are covered by tests in the `repo`, `file`, `object`, `add`,
-`commit`, `checkout`, `branch`, `merge`, `linediff`, `diff`, `status`,
-`config`, and `log` packages.
+These guards are covered by tests across the `storage/*`, `core/*`, and
+`cli/cli*` packages and the `command` end-to-end suite.
 
 
 ## Features

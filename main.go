@@ -1,4 +1,4 @@
-// go-vcs is a small educational version-control system. Repository state lives
+// go-vcs is a compact version-control system. Repository state lives
 // in a "vcs" directory, discovered from the current working directory upward
 // (like git discovers an enclosing .git).
 package main
@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"go-vcs/command"
-	"go-vcs/repo"
+	"go-vcs/storage/repo"
 )
 
 // version is reported by --version.

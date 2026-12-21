@@ -5,19 +5,19 @@ package command
 import (
 	"fmt"
 
-	"go-vcs/command/add"
-	"go-vcs/command/branch"
-	"go-vcs/command/checkout"
-	"go-vcs/command/commit"
-	"go-vcs/command/config"
-	"go-vcs/command/diff"
-	initcmd "go-vcs/command/init"
-	logcmd "go-vcs/command/log"
-	"go-vcs/command/merge"
-	"go-vcs/command/reset"
-	"go-vcs/command/revert"
-	"go-vcs/command/status"
-	"go-vcs/repo"
+	"go-vcs/cli/cliadd"
+	"go-vcs/cli/clibranch"
+	"go-vcs/cli/clicheckout"
+	"go-vcs/cli/clicommit"
+	"go-vcs/cli/cliconfig"
+	"go-vcs/cli/clidiff"
+	"go-vcs/cli/cliinit"
+	"go-vcs/cli/clilog"
+	"go-vcs/cli/climerge"
+	"go-vcs/cli/clireset"
+	"go-vcs/cli/clirevert"
+	"go-vcs/cli/clistatus"
+	"go-vcs/storage/repo"
 )
 
 // Command is a single CLI verb. Handler receives the repository and the full
@@ -31,19 +31,19 @@ type Command struct {
 
 // commands is the ordered list of available commands.
 var commands = []Command{
-	{Name: "init", Description: "Create a repository in the current directory.", Handler: initcmd.Run},
-	{Name: "config", Description: "Get and set a username.", Handler: config.Run},
-	{Name: "add", Description: "Stage file content in the index; a missing file stages a deletion.", Handler: add.Run},
-	{Name: "untrack", Description: "Stop tracking a file (the file stays on disk).", Handler: add.Untrack},
-	{Name: "commit", Description: "Snapshot the staged index as a new commit.", Handler: commit.Handle},
-	{Name: "status", Description: "Show branch, staged changes, and unstaged changes.", Handler: status.Run},
-	{Name: "log", Description: "Show commit history from HEAD.", Handler: logcmd.Run},
-	{Name: "checkout", Description: "Switch to a branch or commit (checkout -b creates a branch).", Handler: checkout.Run},
-	{Name: "branch", Description: "List, create, or delete branches.", Handler: branch.Run},
-	{Name: "merge", Description: "Merge a branch or commit into the current one.", Handler: merge.Run},
-	{Name: "reset", Description: "Undo commits by moving the branch back (--soft/--mixed/--hard).", Handler: reset.Run},
-	{Name: "revert", Description: "Undo a commit by writing a new commit that inverts it.", Handler: revert.Run},
-	{Name: "diff", Description: "Show staged changes (diff --worktree: working vs staged).", Handler: diff.Run},
+	{Name: "init", Description: "Create a repository in the current directory.", Handler: cliinit.Run},
+	{Name: "config", Description: "Get and set a username.", Handler: cliconfig.Run},
+	{Name: "add", Description: "Stage file content in the index; a missing file stages a deletion.", Handler: cliadd.Run},
+	{Name: "untrack", Description: "Stop tracking a file (the file stays on disk).", Handler: cliadd.Untrack},
+	{Name: "commit", Description: "Snapshot the staged index as a new commit.", Handler: clicommit.Run},
+	{Name: "status", Description: "Show branch, staged changes, and unstaged changes.", Handler: clistatus.Run},
+	{Name: "log", Description: "Show commit history from HEAD.", Handler: clilog.Run},
+	{Name: "checkout", Description: "Switch to a branch or commit (checkout -b creates a branch).", Handler: clicheckout.Run},
+	{Name: "branch", Description: "List, create, or delete branches.", Handler: clibranch.Run},
+	{Name: "merge", Description: "Merge a branch or commit into the current one.", Handler: climerge.Run},
+	{Name: "reset", Description: "Undo commits by moving the branch back (--soft/--mixed/--hard).", Handler: clireset.Run},
+	{Name: "revert", Description: "Undo a commit by writing a new commit that inverts it.", Handler: clirevert.Run},
+	{Name: "diff", Description: "Show staged changes (diff --worktree: working vs staged).", Handler: clidiff.Run},
 }
 
 // Get returns the command at index i.

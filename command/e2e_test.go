@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"go-vcs/command"
-	addcmd "go-vcs/command/add"
-	logcmd "go-vcs/command/log"
-	"go-vcs/repo"
+	"go-vcs/core/add"
+	"go-vcs/core/log"
+	"go-vcs/storage/repo"
 )
 
 func handler(t *testing.T, name string, r *repo.Repo, args []string) error {
@@ -85,7 +85,7 @@ func TestFullLifecycle(t *testing.T) {
 	}
 
 	// Log shows newest first with parent link and the message intact.
-	lines, _ := logcmd.GetAll(r)
+	lines, _ := log.GetAll(r)
 	if len(lines) != 2 || !strings.Contains(lines[0], "Parent: "+firstID) {
 		t.Fatalf("log=%v", lines)
 	}
@@ -116,7 +116,7 @@ func TestFullLifecycle(t *testing.T) {
 	if err := handler(t, "untrack", r, []string{"a.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	files, _ := addcmd.GetTrackedFiles(r)
+	files, _ := add.GetTrackedFiles(r)
 	for _, f := range files {
 		if f == "a.txt" {
 			t.Fatal("a.txt still tracked after untrack")
@@ -163,7 +163,7 @@ func TestBranchMergeDiffLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	featureID, _ := r.HEAD()
-	lines, _ := logcmd.GetAll(r)
+	lines, _ := log.GetAll(r)
 	if !strings.Contains(lines[0], "Parent: "+baseID) {
 		t.Fatalf("feature commit should record master's base %q as parent: %q", baseID, lines[0])
 	}
@@ -205,7 +205,7 @@ func TestBranchMergeDiffLifecycle(t *testing.T) {
 	if mergeID == masterID {
 		t.Fatal("merge should create a commit")
 	}
-	lines, _ = logcmd.GetAll(r)
+	lines, _ = log.GetAll(r)
 	if !strings.Contains(lines[0], "Parent: "+masterID+" Parent: "+featureID) {
 		t.Fatalf("merge log line missing two parents: %q", lines[0])
 	}
@@ -333,7 +333,7 @@ func TestResetSoftMixedHard(t *testing.T) {
 	if head, _ := r.HEAD(); head != id1 {
 		t.Fatalf("soft reset should move HEAD to %s, got %s", id1[:12], head[:12])
 	}
-	if tracked, _ := addcmd.GetTrackedFiles(r); !containsStr(tracked, "b.txt") {
+	if tracked, _ := add.GetTrackedFiles(r); !containsStr(tracked, "b.txt") {
 		t.Fatalf("soft reset should keep b.txt staged, got %v", tracked)
 	}
 	if _, err := os.Stat(filepath.Join(r.Root(), "b.txt")); err != nil {
@@ -345,7 +345,7 @@ func TestResetSoftMixedHard(t *testing.T) {
 	if err := handler(t, "reset", r, []string{id1[:12]}); err != nil {
 		t.Fatal(err)
 	}
-	if tracked, _ := addcmd.GetTrackedFiles(r); containsStr(tracked, "b.txt") {
+	if tracked, _ := add.GetTrackedFiles(r); containsStr(tracked, "b.txt") {
 		t.Fatalf("mixed reset should unstage b.txt, got %v", tracked)
 	}
 	if _, err := os.Stat(filepath.Join(r.Root(), "b.txt")); err != nil {
@@ -387,14 +387,14 @@ func TestRevertUndoesLastCommit(t *testing.T) {
 	if head == id2 {
 		t.Fatal("revert should add a new commit, not stay on HEAD")
 	}
-	lines, _ := logcmd.GetAll(r)
+	lines, _ := log.GetAll(r)
 	if len(lines) != 3 {
 		t.Fatalf("revert should leave 3 commits, got %d", len(lines))
 	}
 	if _, err := os.Stat(filepath.Join(r.Root(), "b.txt")); !os.IsNotExist(err) {
 		t.Fatalf("revert should remove b.txt, stat err = %v", err)
 	}
-	if tracked, _ := addcmd.GetTrackedFiles(r); containsStr(tracked, "b.txt") {
+	if tracked, _ := add.GetTrackedFiles(r); containsStr(tracked, "b.txt") {
 		t.Fatalf("revert should drop b.txt from tracking, got %v", tracked)
 	}
 	if content, err := os.ReadFile(filepath.Join(r.Root(), "a.txt")); err != nil || string(content) != "one\n" {
