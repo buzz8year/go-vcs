@@ -135,7 +135,13 @@ func Run(r *repo.Repo, baseID string, message string, parents []string) (string,
 	if authorName == "" {
 		authorName = "unknown"
 	}
-	author := object.Person{Name: authorName, Email: authorName, Time: now}
+	// Use the configured author email, falling back to the name when no email is
+	// set so older repositories keep producing a valid identity.
+	authorEmail, _ := r.GetEmail()
+	if authorEmail == "" {
+		authorEmail = authorName
+	}
+	author := object.Person{Name: authorName, Email: authorEmail, Time: now}
 
 	var parentHashes []object.Hash
 	for _, p := range parents {
@@ -353,7 +359,13 @@ func CreateWithParents(r *repo.Repo, message string, parents []string) (string, 
 	if authorName == "" {
 		authorName = "unknown"
 	}
-	author := object.Person{Name: authorName, Email: authorName, Time: now}
+	// Use the configured author email, falling back to the name when no email is
+	// set so older repositories keep producing a valid identity.
+	authorEmail, _ := r.GetEmail()
+	if authorEmail == "" {
+		authorEmail = authorName
+	}
+	author := object.Person{Name: authorName, Email: authorEmail, Time: now}
 
 	var parentHashes []object.Hash
 	for _, p := range parents {
@@ -383,13 +395,16 @@ func CreateWithParents(r *repo.Repo, message string, parents []string) (string, 
 	}
 
 	// Update branch tip and HEAD so the new commit is current. HEAD stores
-	// the commit id; when on a named branch its tip advances too.
-	if err := r.SetHEAD(commitID); err != nil {
+	// the commit id; when on a named branch its tip advances too. Both moves are
+	// logged in the reflog under this commit's message so the previous tip is
+	// recoverable until gc's grace period passes.
+	reason := "commit: " + message
+	if err := r.SetHEADReason(commitID, reason); err != nil {
 		return commitID, err
 	}
 	branch, _ := r.Branch()
 	if branch != "" && branch != repo.DetachedBranch {
-		if err := r.SetBranchTip(branch, commitID); err != nil {
+		if err := r.SetBranchTipReason(branch, commitID, reason); err != nil {
 			return commitID, err
 		}
 	}

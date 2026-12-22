@@ -168,7 +168,6 @@ func TestLockBlocksConcurrentHolder(t *testing.T) {
 	other.Unlock()
 }
 
-
 func TestLockIsMandatory(t *testing.T) {
 	r, _ := Open(t.TempDir())
 	if err := r.Lock(0); err != nil {
@@ -204,4 +203,40 @@ func TestLockReleasedOnProcessDeath(t *testing.T) {
 		t.Fatalf("Lock with stale file = %v, want nil (flock releases on process death)", err)
 	}
 	r.Unlock()
+}
+
+func TestEmailRoundTrip(t *testing.T) {
+	r, _ := Open(t.TempDir())
+	if e, _ := r.GetEmail(); e != "" {
+		t.Fatalf("expected empty email, got %q", e)
+	}
+	if err := r.SetEmail("jane@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := r.GetEmail(); e != "jane@example.com" {
+		t.Fatalf("email = %q, want jane@example.com", e)
+	}
+}
+
+func TestConfigPreservesBothKeys(t *testing.T) {
+	r, _ := Open(t.TempDir())
+	if err := r.SetUsername("Jane"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetEmail("jane@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	// Re-setting one key must not wipe the other.
+	if err := r.SetUsername("Jane Doe"); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := r.GetEmail(); e != "jane@example.com" {
+		t.Fatalf("email lost on rename: %q", e)
+	}
+	if err := r.SetEmail("jane2@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := r.GetUsername(); u != "Jane Doe" {
+		t.Fatalf("username lost on re-email: %q", u)
+	}
 }

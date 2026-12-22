@@ -73,7 +73,7 @@ func Create(r *repo.Repo, name string) error {
 	if slices.Contains(names, name) {
 		return fmt.Errorf("branch %q already exists", name)
 	}
-	if err := r.SetBranchTip(name, tip); err != nil {
+	if err := r.SetBranchTipReason(name, tip, "branch: Created from "+tip[:12]); err != nil {
 		return err
 	}
 	fmt.Printf("Branch %q created at %s…\n", name, tip[:12])
@@ -97,9 +97,23 @@ func Delete(r *repo.Repo, name string) error {
 	if !file.Exists(path) {
 		return fmt.Errorf("branch %q does not exist", name)
 	}
+	// Record the tip this deletion drops, with ZeroID as the new value, before
+	// removing the ref file. The branch's reflog is kept, so the dropped commit
+	// stays named — and protected from gc until its grace period passes — and can
+	// still be recovered with `go-vcs checkout <id>` or `go-vcs branch <name> <id>`.
+	tip, err := r.BranchTip(name)
+	if err != nil {
+		return err
+	}
+	if err := r.AppendReflog("branches/"+name, tip, repo.ZeroID, "deleted"); err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}
 	fmt.Printf("Deleted branch %q.\n", name)
+	if len(tip) >= 12 {
+		fmt.Printf("  Its tip was %s…; recover it with `go-vcs checkout %s` until gc's grace period passes.\n", tip[:12], tip[:12])
+	}
 	return nil
 }

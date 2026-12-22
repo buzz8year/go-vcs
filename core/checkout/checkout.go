@@ -36,6 +36,10 @@ func CommitExists(r *repo.Repo, id string) bool {
 // SwitchTo applies commitID's snapshot to the working tree, rebuilds the
 // index to match it, then records branch as the current branch.
 func SwitchTo(r *repo.Repo, branch, commitID string) error {
+	prevID, err := r.HEAD()
+	if err != nil {
+		return err
+	}
 	dirty, reason, err := commit.LocalChanges(r)
 	if err != nil {
 		return err
@@ -120,7 +124,7 @@ func SwitchTo(r *repo.Repo, branch, commitID string) error {
 	if err := add.Save(r, entries); err != nil {
 		return err
 	}
-	if err := r.SetHEAD(commitID); err != nil {
+	if err := r.SetHEADReason(commitID, checkoutReason(prevID, commitID)); err != nil {
 		return err
 	}
 	if err := r.SetBranch(branch); err != nil {
@@ -133,4 +137,20 @@ func SwitchTo(r *repo.Repo, branch, commitID string) error {
 		fmt.Printf("Switched to branch %q at %s…\n", branch, commitID[:12])
 	}
 	return nil
+}
+
+// checkoutReason words a HEAD reflog entry the way git words its checkout
+// entries — "checkout: moving from <old> to <new>", using short ids so the line
+// stays readable. The old value is what the user is leaving behind, so it is the
+// id they would need to get back.
+func checkoutReason(oldID, newID string) string {
+	return "checkout: moving from " + shortID(oldID) + " to " + shortID(newID)
+}
+
+// shortID renders an id for a reflog line, tolerating an empty or short value.
+func shortID(id string) string {
+	if len(id) >= 12 {
+		return id[:12]
+	}
+	return id
 }

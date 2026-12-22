@@ -41,7 +41,7 @@ func Run(r *repo.Repo, args []string) error {
 		if base == "" {
 			return errors.New("your current branch doesn't point at any commits yet")
 		}
-		if err := r.SetBranchTip(newBranch, base); err != nil {
+		if err := r.SetBranchTipReason(newBranch, base, "branch: Created from "+base[:12]); err != nil {
 			return err
 		}
 		if err := checkout.SwitchTo(r, newBranch, base); err != nil {

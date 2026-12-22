@@ -13,7 +13,7 @@ import (
 )
 
 // version is reported by --version.
-const version = "0.1.0"
+const version = "0.86.0"
 
 // lockTimeout is how long a command waits for another process's lock
 // before giving up.

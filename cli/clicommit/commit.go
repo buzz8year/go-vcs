@@ -77,7 +77,13 @@ func Run(r *repo.Repo, args []string) error {
 		fmt.Println("nothing to commit (the staged index matches the base commit)")
 		return nil
 	}
-	if err := r.SetHEAD(commitID); err != nil {
+	// Record this commit's message in the reflog for both HEAD and the branch, so
+	// the tip being replaced stays named until gc's grace period passes.
+	reason := "commit: " + message
+	if amend {
+		reason = "commit (amend): " + message
+	}
+	if err := r.SetHEADReason(commitID, reason); err != nil {
 		return err
 	}
 	branch, err := r.Branch()
@@ -85,7 +91,7 @@ func Run(r *repo.Repo, args []string) error {
 		return err
 	}
 	if branch != "" && branch != repo.DetachedBranch {
-		return r.SetBranchTip(branch, commitID)
+		return r.SetBranchTipReason(branch, commitID, reason)
 	}
 	return nil
 }

@@ -20,6 +20,14 @@
 // gc is conservative by construction: a commit named by a branch or HEAD is
 // kept even if its object cannot be read, and a dangling reference is reported
 // rather than fatal. Nothing gc deletes is reachable from any ref or the index.
+//
+// A reset or a branch deletion drops a reference, but the commit it rewound past
+// is still named in that ref's reflog (storage/repo/reflog.go). gc treats a
+// commit named by a reflog entry younger than the grace period as reachable, so
+// the dropped commit survives the sweep and can be recovered with `go-vcs
+// reflog` and `go-vcs checkout <id>`. Once the grace period has passed, a later
+// gc collects it. The default grace is DefaultGrace; pass Options.Grace to
+// change it, or Grace of zero to reclaim immediately (ignoring the reflog).
 package gc
 
 import (
@@ -28,6 +36,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"go-vcs/core/add"
 	"go-vcs/storage/file"
@@ -43,7 +52,17 @@ import (
 type Options struct {
 	DryRun  bool
 	Verbose bool
+	// Grace keeps commits named by a reflog entry younger than this duration.
+	// Zero reclaims everything unreachable right now, ignoring the reflog; the
+	// CLI passes DefaultGrace unless --grace overrides it.
+	Grace time.Duration
 }
+
+// DefaultGrace is how long gc protects a commit that is unreachable from any ref
+// but still named by a recent reflog entry — the window in which a commit dropped
+// by a reset or a deleted branch stays recoverable. It mirrors git's
+// gc.reflogExpire default of 90 days.
+const DefaultGrace = 90 * 24 * time.Hour
 
 // Result reports what gc removed (or, under DryRun, what it would remove). The
 // counts are the summary the CLI prints; the id slices are the detail behind
@@ -57,6 +76,7 @@ type Result struct {
 	DroppedPacks     int      // packfiles with nothing live, removed entirely
 	RemovedLegacy    []string // legacy commits/<id> directories deleted
 	DanglingRefs     []string // branch/HEAD names that point at a missing commit
+	ReflogKept       []string // ids kept only because a recent reflog names them
 }
 
 // Run sweeps unreachable commits, objects and log lines out of the repository.
@@ -71,6 +91,19 @@ func Run(r *repo.Repo, opts Options) (Result, error) {
 		return res, err
 	}
 	res.DanglingRefs = dangling
+
+	// A commit dropped by a reset or a branch deletion is unreachable from any
+	// ref but still named by its ref's reflog. While such an entry is younger
+	// than the grace period, add the commits it names as roots too, so the sweep
+	// keeps them and they stay recoverable. Grace of zero skips this entirely.
+	// reflogRoots reports the ids it added purely because the reflog named them
+	// (not already reachable from a ref) so the caller can see what was kept.
+	logRoots, logKept, err := reflogRoots(r, opts.Grace, indexSet(commitRoots))
+	if err != nil {
+		return res, err
+	}
+	commitRoots = append(commitRoots, logRoots...)
+	res.ReflogKept = logKept
 
 	reachableCommits, reachableObjects, err := markReachable(r, commitRoots)
 	if err != nil {
@@ -154,6 +187,60 @@ func refRoots(r *repo.Repo) (roots []string, dangling []string, err error) {
 		}
 	}
 	return roots, dangling, nil
+}
+
+// indexSet turns a slice into a membership set.
+func indexSet(ids []string) map[string]bool {
+	m := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		m[id] = true
+	}
+	return m
+}
+
+// reflogRoots returns the commit ids named by reflog entries younger than grace,
+// as a slice to add to the reachable roots, plus the subset that is not already
+// named by a live ref (the "kept only by the reflog" ids the caller reports). An
+// entry younger than grace names its old and new ids; both are kept so a commit
+// that a reset rewound past survives even though no branch or HEAD reaches it
+// any more. Entries older than grace are ignored, which is what eventually lets
+// gc reclaim a dropped commit. An id whose object is already gone is skipped so a
+// stale log entry cannot make the walk fail. grace <= 0 disables this entirely.
+func reflogRoots(r *repo.Repo, grace time.Duration, alreadyReachable map[string]bool) (roots, kept []string, err error) {
+	if grace <= 0 {
+		return nil, nil, nil
+	}
+	cutoff := time.Now().Add(-grace)
+	refs, err := r.ListReflogRefs()
+	if err != nil {
+		return nil, nil, err
+	}
+	seenRoot := map[string]bool{}
+	for _, ref := range refs {
+		entries, err := r.ReadReflog(ref)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, e := range entries {
+			if e.Time.Before(cutoff) {
+				continue // older than the grace period: no longer protects anything
+			}
+			for _, id := range []string{e.OldID, e.NewID} {
+				if id == "" || id == repo.ZeroID || seenRoot[id] {
+					continue
+				}
+				if !store.Exists(r, mustHash(id)) {
+					continue // already collected; nothing to protect or report
+				}
+				seenRoot[id] = true
+				roots = append(roots, id)
+				if !alreadyReachable[id] {
+					kept = append(kept, id)
+				}
+			}
+		}
+	}
+	return roots, kept, nil
 }
 
 // markReachable walks the parent links of every root commit transitively and

@@ -296,10 +296,13 @@ func ff(r *repo.Repo, theirsID string, theirs map[string][]byte, target string) 
 		return err
 	}
 	branch, _ := r.Branch()
-	if err := r.SetBranchTip(branch, theirsID); err != nil {
-		return err
+	reason := "merge " + target + ": Fast-forward"
+	if branch != "" && branch != repo.DetachedBranch {
+		if err := r.SetBranchTipReason(branch, theirsID, reason); err != nil {
+			return err
+		}
 	}
-	if err := r.SetHEAD(theirsID); err != nil {
+	if err := r.SetHEADReason(theirsID, reason); err != nil {
 		return err
 	}
 	fmt.Printf("Fast-forwarded %s to %s… (%s).\n", branch, theirsID[:12], target)

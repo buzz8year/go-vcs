@@ -29,7 +29,7 @@ func TestFullLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := handler(t, "config", r, []string{"alice"}); err != nil {
+	if err := handler(t, "config", r, []string{"alice", "alice@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	if u, _ := r.GetUsername(); u != "alice" {
@@ -134,7 +134,7 @@ func TestBranchMergeDiffLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := handler(t, "config", r, []string{"bob"}); err != nil {
+	if err := handler(t, "config", r, []string{"bob", "bob@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -294,7 +294,7 @@ func setupRepo(t *testing.T) *repo.Repo {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := handler(t, "config", r, []string{"alice"}); err != nil {
+	if err := handler(t, "config", r, []string{"alice", "alice@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	return r

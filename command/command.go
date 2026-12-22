@@ -15,6 +15,7 @@ import (
 	"go-vcs/cli/cliinit"
 	"go-vcs/cli/clilog"
 	"go-vcs/cli/climerge"
+	"go-vcs/cli/clireflog"
 	"go-vcs/cli/clireset"
 	"go-vcs/cli/clirevert"
 	"go-vcs/cli/clistatus"
@@ -46,6 +47,7 @@ var commands = []Command{
 	{Name: "revert", Description: "Undo a commit by writing a new commit that inverts it.", Handler: clirevert.Run},
 	{Name: "diff", Description: "Show staged changes (diff --worktree: working vs staged).", Handler: clidiff.Run},
 	{Name: "gc", Description: "Reclaim commits and objects no branch, HEAD, or the index can reach.", Handler: cligc.Run},
+	{Name: "reflog", Description: "Show the history of ref changes (recover a dropped commit).", Handler: clireflog.Run},
 }
 
 // Get returns the command at index i.

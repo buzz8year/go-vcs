@@ -4,31 +4,35 @@ import (
 	"fmt"
 	"strings"
 
+	"go-vcs/core/config"
 	"go-vcs/storage/repo"
 )
 
-// Run handles the "config" command: with an argument it sets the username,
-// otherwise it prints the current one. args[0] is the command name; an optional
-// args[1] carries the username to store.
+// Run handles the "config" command, which stores the author identity — name and
+// email — used on commits. args[0] is the command name; args[1] and args[2]
+// carry the mandatory name and email: `go-vcs config <name> <email>`. With no
+// further arguments it prints the current identity, and with only a name it
+// requests the missing email rather than saving.
 func Run(r *repo.Repo, args []string) error {
-	if len(args) > 1 && args[1] != "" {
-		name := strings.TrimSpace(args[1])
-		if name == "" {
-			return fmt.Errorf("username must not be empty")
+	switch len(args) {
+	case 1:
+		name, email, err := config.Get(r)
+		if err != nil {
+			return fmt.Errorf("read config: %w", err)
 		}
-		// The username is stored on a single line and read back as the value
-		// after the first "=", so embedded newlines would corrupt the config.
-		if strings.ContainsAny(name, "\n\r") {
-			return fmt.Errorf("username must not contain newlines")
-		}
-		if err := r.SetUsername(name); err != nil {
+		fmt.Printf("name=%s\nemail=%s\n", name, email)
+		return nil
+	case 2:
+		// A name without an email: the email is mandatory, so request it and
+		// store nothing.
+		return fmt.Errorf("author email is mandatory: go-vcs config %s <email>", args[1])
+	case 3:
+		if err := config.Set(r, args[1], args[2]); err != nil {
 			return err
 		}
+		fmt.Printf("set author: %s <%s>\n", strings.TrimSpace(args[1]), strings.TrimSpace(args[2]))
+		return nil
+	default:
+		return fmt.Errorf("usage: go-vcs config <name> <email>")
 	}
-	username, err := r.GetUsername()
-	if err != nil {
-		return err
-	}
-	fmt.Println("The username is " + username + ".")
-	return nil
 }

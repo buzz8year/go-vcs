@@ -40,6 +40,11 @@ const (
 	BranchFile = "branch"
 	// BranchesDir holds one small file per branch naming its tip commit.
 	BranchesDir = "branches"
+	// LogsDir holds the reflogs (logs/HEAD, logs/branches/<name>): the append-only
+	// history of every ref change, which lets a commit dropped by a reset or a
+	// branch deletion survive until gc's grace period passes. See
+	// storage/repo/reflog.go and core/gc.
+	LogsDir = "logs"
 	// LockFile is created exclusively for the duration of one command.
 	LockFile = "lock"
 
@@ -47,8 +52,6 @@ const (
 	DefaultBranch = "master"
 	// DetachedBranch is the BranchFile value when HEAD is not on a branch.
 	DetachedBranch = "detached"
-
-	usernameKey = "username="
 )
 
 // Repo is an opened repository: its root directory plus a few well-known paths.
@@ -76,6 +79,12 @@ func Open(dir string) (*Repo, error) {
 	}
 	if err := os.MkdirAll(filepath.Join(root, PackDir), 0o755); err != nil {
 		return nil, fmt.Errorf("create pack directory: %w", err)
+	}
+	// The reflog tree (logs/HEAD, logs/branches/<name>) is created eagerly so a
+	// first tip change can append to it; AppendReflog also creates a branch's log
+	// directory on demand, so this is convenience rather than correctness.
+	if err := os.MkdirAll(filepath.Join(root, LogsDir, "branches"), 0o755); err != nil {
+		return nil, fmt.Errorf("create reflog directory: %w", err)
 	}
 	for _, name := range []string{ConfigFile, IndexFile, LogFile, HEADFile} {
 		if err := file.EnsureFile(filepath.Join(root, name)); err != nil {
@@ -145,25 +154,76 @@ func (r *Repo) ValidateTrackedPath(relPath string) error {
 	return nil
 }
 
-// GetUsername returns the configured username, or "" when none is set.
-func (r *Repo) GetUsername() (string, error) {
+// configKeys are the recognised config-file keys, in the order they are
+// written to disk.
+var configKeys = []string{"username", "email"}
+
+// readConfig loads the config file as a key/value map. A missing or empty file
+// yields an empty map.
+func (r *Repo) readConfig() (map[string]string, error) {
 	lines, err := file.ReadLines(r.Path(ConfigFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg := make(map[string]string, len(lines))
+	for _, line := range lines {
+		key, value, found := strings.Cut(line, "=")
+		if !found {
+			continue
+		}
+		cfg[key] = value
+	}
+	return cfg, nil
+}
+
+// setConfig stores one key in the config file, preserving the others.
+func (r *Repo) setConfig(key, value string) error {
+	cfg, err := r.readConfig()
+	if err != nil {
+		return err
+	}
+	cfg[key] = value
+	var buf strings.Builder
+	for _, k := range configKeys {
+		if v, ok := cfg[k]; ok {
+			buf.WriteString(k)
+			buf.WriteString("=")
+			buf.WriteString(v)
+			buf.WriteString("\n")
+		}
+	}
+	return file.WriteAtomic(r.Path(ConfigFile), []byte(buf.String()))
+}
+
+// GetUsername returns the configured author name, or "" when none is set.
+func (r *Repo) GetUsername() (string, error) {
+	cfg, err := r.readConfig()
 	if err != nil {
 		return "", err
 	}
-	if len(lines) == 0 {
-		return "", nil
-	}
-	_, value, found := strings.Cut(lines[0], "=")
-	if !found {
-		return "", nil
-	}
-	return value, nil
+	return cfg["username"], nil
 }
 
-// SetUsername stores the username in the config file.
+// SetUsername stores the author name, leaving any configured email intact.
 func (r *Repo) SetUsername(username string) error {
-	return file.WriteAtomic(r.Path(ConfigFile), []byte(usernameKey+username+"\n"))
+	return r.setConfig("username", username)
+}
+
+// GetEmail returns the configured author email, or "" when none is set.
+func (r *Repo) GetEmail() (string, error) {
+	cfg, err := r.readConfig()
+	if err != nil {
+		return "", err
+	}
+	return cfg["email"], nil
+}
+
+// SetEmail stores the author email, leaving any configured name intact.
+func (r *Repo) SetEmail(email string) error {
+	return r.setConfig("email", email)
 }
 
 // HEAD returns the commit the repository currently points at, or "" when none
@@ -183,7 +243,39 @@ func (r *Repo) HEAD() (string, error) {
 // atomic so an interrupted commit cannot leave a half-written HEAD that breaks
 // every later command.
 func (r *Repo) SetHEAD(commitID string) error {
-	return file.WriteAtomic(r.Path(HEADFile), []byte(commitID+"\n"))
+	return r.setHEAD(commitID, "update-ref")
+}
+
+// SetHEADReason is SetHEAD with an explicit reflog reason.
+func (r *Repo) SetHEADReason(commitID, reason string) error {
+	return r.setHEAD(commitID, reason)
+}
+
+// setHEAD is the single place HEAD is written, so every move is captured in the
+// HEAD reflog exactly once.
+func (r *Repo) setHEAD(commitID, reason string) error {
+	old, err := r.HEAD()
+	if err != nil {
+		return err
+	}
+	if err := file.WriteAtomic(r.Path(HEADFile), []byte(commitID+"\n")); err != nil {
+		return err
+	}
+	if old != commitID {
+		if err := r.AppendReflog("HEAD", prevReflogID(old), commitID, reason); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prevReflogID maps a ref's current value to the reflog old-id field, using
+// ZeroID when the ref did not exist yet (an empty read).
+func prevReflogID(old string) string {
+	if old == "" {
+		return ZeroID
+	}
+	return old
 }
 
 // Path returns the location of relPath inside the working tree (the directory
@@ -241,6 +333,20 @@ func (r *Repo) BranchTip(branch string) (string, error) {
 
 // SetBranchTip records branch as naming commitID as its tip.
 func (r *Repo) SetBranchTip(branch, commitID string) error {
+	return r.setBranchTip(branch, commitID, "update-ref")
+}
+
+// SetBranchTipReason is SetBranchTip with an explicit reflog reason, so a caller
+// that knows what it is doing (commit, reset, checkout -b, merge, branch create)
+// records a meaningful line instead of the default.
+func (r *Repo) SetBranchTipReason(branch, commitID, reason string) error {
+	return r.setBranchTip(branch, commitID, reason)
+}
+
+// setBranchTip is the single place a branch tip is written, so every move is
+// captured in the branch's reflog exactly once. A move to the value already held
+// logs nothing, so an idempotent re-write does not fill the log.
+func (r *Repo) setBranchTip(branch, commitID, reason string) error {
 	if err := ValidateBranchName(branch); err != nil {
 		return err
 	}
@@ -248,7 +354,19 @@ func (r *Repo) SetBranchTip(branch, commitID string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create branches directory: %w", err)
 	}
-	return file.WriteAtomic(filepath.Join(dir, branch), []byte(commitID+"\n"))
+	old, err := r.BranchTip(branch)
+	if err != nil {
+		return err
+	}
+	if err := file.WriteAtomic(filepath.Join(dir, branch), []byte(commitID+"\n")); err != nil {
+		return err
+	}
+	if old != commitID {
+		if err := r.AppendReflog("branches/"+branch, prevReflogID(old), commitID, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // BranchNames lists the recorded branches (excluding the default branch when

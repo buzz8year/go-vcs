@@ -117,6 +117,77 @@ func TestGcReclaimsDeletedBranchTip(t *testing.T) {
 	}
 }
 
+// TestGcKeepsRecentReflogDropWithinGrace is the behaviour change the README
+// called out: a commit dropped by a deleted branch is unreachable from any ref,
+// but it is still named by that branch's reflog, so gc with a grace period keeps
+// it (and reports it as reflog-kept) instead of collecting it the instant it
+// becomes unreachable. With Grace 0 — the post-grace-period behaviour — it is
+// reclaimed.
+func TestGcKeepsRecentReflogDropWithinGrace(t *testing.T) {
+	r := setupRepo(t)
+	base := commitFile(t, r, "a.txt", "A")
+	checkout(t, r, "topic", base)
+	topic := commitFile(t, r, "b.txt", "B")
+	checkout(t, r, repo.DefaultBranch, base)
+	if err := branch.Delete(r, "topic"); err != nil {
+		t.Fatalf("delete branch: %v", err)
+	}
+
+	res, err := Run(r, Options{Grace: DefaultGrace})
+	if err != nil {
+		t.Fatalf("gc with grace: %v", err)
+	}
+	if !has(t, r, topic) {
+		t.Errorf("gc within the grace period must keep the reflog-named commit %s", topic[:12])
+	}
+	if len(res.ReflogKept) != 1 || res.ReflogKept[0] != topic {
+		t.Errorf("expected exactly the reflog-named topic commit reported as kept, got %v", res.ReflogKept)
+	}
+	if !strings.Contains(logText(t, r), topic[:12]) {
+		t.Errorf("log.txt must still name the kept commit %s; got %q", topic[:12], logText(t, r))
+	}
+
+	// Past the grace period (Grace 0) the same commit is reclaimed.
+	res2, err := Run(r, Options{Grace: 0})
+	if err != nil {
+		t.Fatalf("gc --grace 0: %v", err)
+	}
+	if has(t, r, topic) {
+		t.Errorf("gc after the grace period should reclaim the dropped commit %s", topic[:12])
+	}
+	if len(res2.ReflogKept) != 0 {
+		t.Errorf("Grace 0 must report nothing kept by reflog, got %v", res2.ReflogKept)
+	}
+}
+
+// TestGcKeepsResetRewoundCommit covers the reset case the README named: a hard
+// reset rewinds master past a commit, leaving that commit reachable from nothing
+// but still named by the branch/HEAD reflog. Within the grace period gc keeps it.
+func TestGcKeepsResetRewoundCommit(t *testing.T) {
+	r := setupRepo(t)
+	base := commitFile(t, r, "a.txt", "A")
+	checkout(t, r, repo.DefaultBranch, base)
+	doomed := commitFile(t, r, "b.txt", "B") // master -> doomed, HEAD -> doomed
+
+	// Reset master back to base: doomed becomes unreachable from any ref.
+	if err := r.SetBranchTip("master", base); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHEAD(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := add.Save(r, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Run(r, Options{Grace: DefaultGrace}); err != nil {
+		t.Fatalf("gc with grace: %v", err)
+	}
+	if !has(t, r, doomed) {
+		t.Errorf("gc within the grace period must keep the commit reset rewound past (%s)", doomed[:12])
+	}
+}
+
 // TestGcKeepsStagedUncommittedBlob proves the index is a reachability root: content
 // staged but not yet committed must survive gc, or gc would destroy work-in-progress.
 func TestGcKeepsStagedUncommittedBlob(t *testing.T) {

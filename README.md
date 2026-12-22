@@ -63,7 +63,8 @@ go-vcs reset --hard <commit>    # move the branch back, discarding later changes
 | `merge`    | Three-way merge of a branch or commit, with conflict markers; fast-forward when possible. |
 | `reset`    | Undo commits by moving the branch back (`--soft`/`--mixed`/`--hard`). |
 | `revert`    | undo a commit by replaying its inverse as a new commit |
-| `gc`        | reclaim commits and objects no branch, HEAD, or the index can reach |
+| `reflog`   | Show the history of ref changes (newest-first, `ref@{n}`), to recover a dropped commit. |
+| `gc`        | Reclaim commits and objects no branch, HEAD, index, or recent reflog entry can reach (`--grace <days>`, default 90; `--dry-run` to preview). |
 
 ## How it works
 
@@ -164,11 +165,16 @@ Because history is written append-only, removing a reference does not remove the
 data it pointed at: deleting a branch, or resetting one back, leaves the commits
 that only that branch could reach sitting in `log.txt` and in the object store
 forever. `gc` is the one command that deletes. It computes the set of commits
-reachable from the transitive parent links of **every branch tip and `HEAD`**,
-expands each reachable commit to the trees and blobs its tree lists (walking
-subtrees recursively), and then drops everything no reference can reach — the dead
-lines from `log.txt`, the unreachable loose objects under `objects/`, and any
-packfile that holds nothing live.
+reachable from the transitive parent links of **every branch tip and `HEAD`**, plus
+any commit a *recent* reflog entry names (see the grace period below), expands each
+reachable commit to the trees and blobs its tree lists (walking subtrees
+recursively), and then drops everything no reference can reach — the dead lines from
+`log.txt`, the unreachable loose objects under `objects/`, and any packfile that
+holds nothing live. A commit that a `reset` or a branch deletion just dropped from
+every ref is still named by the reflog, so within the grace period it is kept (and
+reported as `kept by reflog`) rather than swept; past the window it becomes fair
+game. The default window is 90 days, tunable with `--grace <days>` (`-G`), and
+`--grace 0` ignores the reflog entirely for an immediate, unrecoverable sweep.
 
 The index is a reachability root in its own right: content staged for a commit
 that has not been made yet is reachable through `index.txt`, never through a
@@ -188,9 +194,25 @@ is interrupted mid-sweep. `--dry-run` (`-n`) computes and prints the whole plan
 without touching a single file, so you can preview the reclamation first;
 `--verbose` (`-v`) lists the specific ids it removed.
 
-Unlike git, go-vcs has no reflog, so there is no grace period: `gc` collects
-unreachable objects immediately, and once they are gone they cannot be recovered.
-Keep a branch you might want back, or run `gc --dry-run` before a real sweep.
+go-vcs keeps a **reflog** (the `git reflog` model): every change to `HEAD` or a
+branch tip is appended to a log under `vcs/logs/` recording the old and new ids,
+the time, and a reason (`commit`, `checkout`, `branch creation`, `merge`, `reset`,
+`revert`, `deleted branch`). Inspect it with `go-vcs reflog` (the `HEAD` log) or
+`go-vcs reflog <branch>`; entries are shown newest-first and labelled `ref@{n}`,
+so a commit you dropped is easy to spot and copy back with `go-vcs checkout <id>`
+or `go-vcs branch <name> <id>`.
+
+That reflog is what gives `gc` a **grace period**, closing the gap plain `gc` had.
+Before sweeping, `gc` treats commits named by a *recent* reflog entry as roots, so
+a commit dropped by a `reset` or a deleted branch is kept — and reported as
+`kept by reflog` — instead of being collected the moment it becomes unreachable.
+"Recent" means within the grace window, which defaults to **90 days** (matching
+git's `gc.reflogExpire`); once an entry ages past it, the next `gc` reclaims the
+objects it only held up. Tune or bypass the window with `--grace <days>` (`-G`):
+`gc --grace 0` reclaims immediately, ignoring the reflog — the old, unrecoverable
+behaviour — so keep the default unless you mean it. The reflog files themselves are
+kept on purpose (they are small and are the recovery surface); `gc` does not prune
+them. Run `gc --dry-run` first to preview the sweep without touching anything.
 
 
 ## Design
@@ -201,9 +223,9 @@ The code is split into focused, global-free packages:
 - `storage/object` — content-addressed blob store for staged file content.
 - `storage/store`  — repository object storage: writing and reading loose objects.
 - `storage/pack`   — packfile read/write for the compressed object store.
-- `storage/repo`   — the repository model: paths, state files, branches, HEAD, locking.
+- `storage/repo`   — the repository model: paths, state files, branches, HEAD, the reflog, locking.
 - `core/linediff`  — line-level unified diff computation and three-way line merge (`MergeLines`), pure algorithm, no repo dependencies.
-- `core/*`         — the core logic, one package per verb (`add`, `commit`, `log`, `checkout`, `branch`, `merge`, `diff`, `status`, `config`, `init`, `reset`, `revert`, `gc`).
+- `core/*`         — the core logic, one package per verb (`add`, `commit`, `log`, `reflog`, `checkout`, `branch`, `merge`, `diff`, `status`, `config`, `init`, `reset`, `revert`, `gc`).
 - `cli/cli*`       — the CLI layer, one package per command: argument parsing and user-facing output, delegating the work to the matching `core/*` package.
 - `command`        — the command registry and dispatcher definitions.
 - `main`           — repository discovery, per-process locking, dispatch, and exit codes.
@@ -243,15 +265,21 @@ and through a full branch/merge/conflict-resolve lifecycle. Reset/undo
 coverage drives `reset` in its soft, mixed, and hard modes and `revert` on
 last, older, conflicting, and dirty-tree cases. Garbage-collection coverage
 drives `gc` over a deleted branch tip (its commits reclaimed from `log.txt` and
-the object store), keeps staged-but-uncommitted blobs via the index root, honours
-`--dry-run`, and repacks a packfile that holds dead objects.
+the object store once past the grace period, via `--grace 0`), keeps that same tip
+when the default grace period protects it as a reflog-named commit, keeps
+staged-but-uncommitted blobs via the index root, honours `--dry-run`, and repacks a
+packfile that holds dead objects. The reflog is covered at the storage layer (every
+ref change appends an entry; a deleted branch keeps its log naming the dropped tip)
+and through `go-vcs reflog` / `core/reflog` (newest-first display, `ref@{n}`
+numbering, and resolving an entry to the id to recover).
 
 ## Limitations
 
-- `gc` reclaims unreachable commits, objects, log lines, and packfiles, but there
-  is no reflog and no grace period: it collects what nothing can reach the moment
-  you run it, so a commit dropped by a reset or a deleted branch is unrecoverable
-  afterwards. Run `gc --dry-run` first to preview the sweep.
+- `gc` is destructive and permanent once its grace window passes. The reflog grace
+  only defers collection: past the default 90-day window, or with `gc --grace 0`, a
+  sweep reclaims unreachable commits, objects, log lines, and packfiles with no
+  recovery path. The reflog files are never pruned, but once the objects are gone the
+  ids they name no longer resolve. Preview with `gc --dry-run` before sweeping.
 - Merging is line-level, not hunk-aware: two branches editing different lines
   of the same file merge cleanly, and only the lines both sides changed
   differently conflict. But a side's change that overlaps the other's changed

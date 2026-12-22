@@ -49,15 +49,18 @@ func Run(r *repo.Repo, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The tip moves are logged so the commit reset rewinds past stays named in
+	// the reflog and recoverable until gc's grace period passes.
+	reason := "reset: moving to " + id[:12]
 	if branch == repo.DetachedBranch {
-		if err := r.SetHEAD(id); err != nil {
+		if err := r.SetHEADReason(id, reason); err != nil {
 			return err
 		}
 	} else {
-		if err := r.SetBranchTip(branch, id); err != nil {
+		if err := r.SetBranchTipReason(branch, id, reason); err != nil {
 			return err
 		}
-		if err := r.SetHEAD(id); err != nil {
+		if err := r.SetHEADReason(id, reason); err != nil {
 			return err
 		}
 	}
