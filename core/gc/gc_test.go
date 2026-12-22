@@ -321,3 +321,131 @@ func packAllLoose(t *testing.T, r *repo.Repo) {
 		}
 	}
 }
+
+// namedInReflog reports whether any reflog entry across every log names id, so a
+// test can assert the collected commit no longer appears anywhere in the reflog.
+func namedInReflog(t *testing.T, r *repo.Repo, id string) bool {
+	t.Helper()
+	refs, err := r.ListReflogRefs()
+	if err != nil {
+		t.Fatalf("list reflogs: %v", err)
+	}
+	for _, ref := range refs {
+		entries, err := r.ReadReflog(ref)
+		if err != nil {
+			t.Fatalf("read reflog %s: %v", ref, err)
+		}
+		for _, e := range entries {
+			if e.OldID == id || e.NewID == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestGcPrunesReflogEntriesNamingCollectedCommits is the fix behind the README's
+// gc limitation. A hard sweep (--grace 0, which is Options{} in core) deletes the
+// unreachable commit, and the ids it named in the reflog no longer resolve. gc now
+// drops every reflog entry that references a collected commit, so `go-vcs reflog`
+// is left naming only commits that still exist.
+func TestGcPrunesReflogEntriesNamingCollectedCommits(t *testing.T) {
+	r := setupRepo(t)
+	base := commitFile(t, r, "base.txt", "base\n")
+	checkout(t, r, "topic", base)
+	topic := commitFile(t, r, "doomed.txt", "doomed\n")
+	checkout(t, r, "master", base)
+	if err := branch.Delete(r, "topic"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	res, err := Run(r, Options{}) // grace 0: the deleted tip is not protected
+	if err != nil {
+		t.Fatalf("gc: %v", err)
+	}
+	if len(res.RemovedLines) != 1 || res.RemovedLines[0] != topic {
+		t.Fatalf("expected topic commit %s collected, RemovedLines=%v", topic[:8], res.RemovedLines)
+	}
+	if has(t, r, topic) {
+		t.Fatalf("topic commit %s should be gone", topic[:8])
+	}
+	if res.ReflogPruned == 0 {
+		t.Fatalf("expected reflog entries naming the collected commit to be pruned")
+	}
+	if namedInReflog(t, r, topic) {
+		t.Errorf("reflog still names collected commit %s after gc", topic[:8])
+	}
+	// base is reachable, so entries anchored to it must survive untouched.
+	if !has(t, r, base) {
+		t.Fatalf("base commit %s should be kept", base[:8])
+	}
+	head, err := r.ReadReflog("HEAD")
+	if err != nil || len(head) == 0 {
+		t.Fatalf("expected HEAD reflog to survive, got %d entries (err %v)", len(head), err)
+	}
+}
+
+// TestGcDryRunKeepsReflogIntactButReportsPrunable backs the README's "preview with
+// gc --dry-run" guidance: the dry run reports how many reflog entries a sweep would
+// prune yet leaves both the objects and the logs untouched.
+func TestGcDryRunKeepsReflogIntactButReportsPrunable(t *testing.T) {
+	r := setupRepo(t)
+	base := commitFile(t, r, "base.txt", "base\n")
+	checkout(t, r, "topic", base)
+	topic := commitFile(t, r, "doomed.txt", "doomed\n")
+	checkout(t, r, "master", base)
+	if err := branch.Delete(r, "topic"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	res, err := Run(r, Options{DryRun: true})
+	if err != nil {
+		t.Fatalf("gc --dry-run: %v", err)
+	}
+	if res.ReflogPruned == 0 {
+		t.Fatalf("dry run should report the entries a sweep would prune")
+	}
+	if !has(t, r, topic) {
+		t.Errorf("dry run deleted the commit object")
+	}
+	if !namedInReflog(t, r, topic) {
+		t.Errorf("dry run pruned reflog entries naming %s", topic[:8])
+	}
+
+	// A real sweep does prune them.
+	if _, err := Run(r, Options{}); err != nil {
+		t.Fatalf("gc: %v", err)
+	}
+	if namedInReflog(t, r, topic) {
+		t.Errorf("reflog still names collected commit %s after the real sweep", topic[:8])
+	}
+}
+
+// TestGcWithinGracePrunesNothing confirms gc never prunes during the grace window:
+// the dropped commit stays reachable (protected by its young reflog entry), so no
+// object is collected and no reflog entry is dropped — the recovery surface is
+// fully intact while the grace is in effect.
+func TestGcWithinGracePrunesNothing(t *testing.T) {
+	r := setupRepo(t)
+	base := commitFile(t, r, "base.txt", "base\n")
+	checkout(t, r, "topic", base)
+	topic := commitFile(t, r, "doomed.txt", "doomed\n")
+	checkout(t, r, "master", base)
+	if err := branch.Delete(r, "topic"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	res, err := Run(r, Options{Grace: DefaultGrace})
+	if err != nil {
+		t.Fatalf("gc: %v", err)
+	}
+	if res.ReflogPruned != 0 {
+		t.Errorf("expected no reflog pruning within the grace window, got %d", res.ReflogPruned)
+	}
+	if !has(t, r, topic) {
+		t.Errorf("topic commit %s should be protected by its recent reflog entry", topic[:8])
+	}
+	if !namedInReflog(t, r, topic) {
+		t.Errorf("reflog should still name the protected commit %s", topic[:8])
+	}
+}

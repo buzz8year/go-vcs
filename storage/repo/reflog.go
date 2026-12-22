@@ -70,8 +70,45 @@ func (r *Repo) AppendReflog(ref, oldID, newID, reason string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	line := fmt.Sprintf("%s %s %d %s\n", oldID, newID, time.Now().Unix(), strings.TrimSpace(reason))
+	line := formatReflogLine(ReflogEntry{
+		OldID:  oldID,
+		NewID:  newID,
+		Time:   time.Now(),
+		Reason: strings.TrimSpace(reason),
+	})
 	return file.AppendLine(path, line)
+}
+
+// formatReflogLine renders one entry back into the stored record format. It is
+// the inverse of parseReflogLine and keeps AppendReflog and RewriteReflog in
+// lockstep so a rewritten log matches an appended one byte for byte.
+func formatReflogLine(e ReflogEntry) string {
+	return fmt.Sprintf("%s %s %d %s\n", e.OldID, e.NewID, e.Time.Unix(), strings.TrimSpace(e.Reason))
+}
+
+// RewriteReflog replaces the log for ref with entries (oldest first), atomically.
+// gc uses it to drop reflog entries whose commits it collected, so the log names
+// only commits that still resolve. An empty entries slice removes the log file:
+// a ref whose every entry was collected has nothing left to record.
+func (r *Repo) RewriteReflog(ref string, entries []ReflogEntry) error {
+	path, err := r.reflogPath(ref)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		b.WriteString(formatReflogLine(e))
+	}
+	return file.WriteAtomic(path, []byte(b.String()))
 }
 
 // ReadReflog returns the entries recorded for ref, oldest first. A missing log

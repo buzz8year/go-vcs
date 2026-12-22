@@ -165,3 +165,59 @@ func TestEmptyReflog(t *testing.T) {
 		t.Errorf("expected empty-reflog note, got:\n%s", got)
 	}
 }
+
+// TestRewriteReflogDropsEntriesAndRemovesEmpty exercises the rewrite primitive
+// gc uses to prune dangling reflog entries: a rewrite keeps only the given
+// entries, and rewriting to an empty set removes the log file so a ref whose every
+// entry was collected leaves nothing behind. Reading the removed log is an empty
+// result, not an error.
+func TestRewriteReflogDropsEntriesAndRemovesEmpty(t *testing.T) {
+	r := setup(t)
+	base := commitFile(t, r, "a.txt", "A")
+	switchTo(t, r, "topic", base)
+	commitFile(t, r, "b.txt", "B") // topic -> a second commit
+	switchTo(t, r, repo.DefaultBranch, base)
+	if err := branch.Delete(r, "topic"); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := "branches/topic"
+	before, err := r.ReadReflog(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) < 2 {
+		t.Fatalf("expected at least two entries, got %d", len(before))
+	}
+
+	if err := r.RewriteReflog(ref, before[:1]); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	after, err := r.ReadReflog(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 1 {
+		t.Fatalf("expected 1 entry after rewrite, got %d", len(after))
+	}
+	if after[0].OldID != before[0].OldID || after[0].NewID != before[0].NewID {
+		t.Errorf("the kept entry changed: want %s->%s, got %s->%s",
+			before[0].OldID[:12], before[0].NewID[:12], after[0].OldID[:12], after[0].NewID[:12])
+	}
+
+	if err := r.RewriteReflog(ref, nil); err != nil {
+		t.Fatalf("empty rewrite: %v", err)
+	}
+	refs, err := r.ListReflogRefs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rr := range refs {
+		if rr == ref {
+			t.Errorf("expected %s log file removed after empty rewrite", ref)
+		}
+	}
+	if entries, err := r.ReadReflog(ref); err != nil || len(entries) != 0 {
+		t.Errorf("expected empty read after removal, got %d entries (err %v)", len(entries), err)
+	}
+}

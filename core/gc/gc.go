@@ -25,9 +25,14 @@
 // is still named in that ref's reflog (storage/repo/reflog.go). gc treats a
 // commit named by a reflog entry younger than the grace period as reachable, so
 // the dropped commit survives the sweep and can be recovered with `go-vcs
-// reflog` and `go-vcs checkout <id>`. Once the grace period has passed, a later
-// gc collects it. The default grace is DefaultGrace; pass Options.Grace to
-// change it, or Grace of zero to reclaim immediately (ignoring the reflog).
+// reflog` and `go-vcs checkout <id>`. The default grace is DefaultGrace; pass
+// Options.Grace to override it, and a grace of zero skips the protection outright
+// — the grace window is what makes gc's deletion recoverable, and past it the
+// reclaim is permanent. Once gc collects a commit, any reflog entry naming it is
+// dangling: its id no longer resolves. gc prunes those entries — it drops an entry
+// whenever any commit it names was collected, so the reflog is left naming only
+// commits that still exist. The grace window never prunes (nothing is collected
+// while it protects), so this cleanup only bites a hard or expired sweep.
 package gc
 
 import (
@@ -77,15 +82,16 @@ type Result struct {
 	RemovedLegacy    []string // legacy commits/<id> directories deleted
 	DanglingRefs     []string // branch/HEAD names that point at a missing commit
 	ReflogKept       []string // ids kept only because a recent reflog names them
+	ReflogPruned     int      // reflog entries dropped because a commit they named was collected
 }
 
-// Run sweeps unreachable commits, objects and log lines out of the repository.
-// With opts.DryRun it computes the full plan and returns it without deleting
+// Run sweeps unreachable commits, objects and log lines out of the repository,
+// then prunes reflog entries that name any collected commit so `go-vcs reflog`
+// never lists a dangling id. With opts.DryRun it computes the full plan — including
+// the entries that would be pruned — and returns it without deleting or rewriting
 // anything, so callers can preview the reclamation first.
 func Run(r *repo.Repo, opts Options) (Result, error) {
-	res := Result{}
-
-	// Roots: every branch tip, HEAD, and the blobs the index has staged.
+	var res Result
 	commitRoots, dangling, err := refRoots(r)
 	if err != nil {
 		return res, err
@@ -147,6 +153,17 @@ func Run(r *repo.Repo, opts Options) (Result, error) {
 	}
 	res.RemovedLegacy = legacy
 
+	// gc deletes the objects it reclaims, so any reflog entry that now names only
+	// collected commits is dangling — its ids no longer resolve. Prune those so the
+	// reflog stays a recovery surface that lists only commits that still exist.
+	// The collected set is exactly the log lines sweepLog dropped. --dry-run reports
+	// the count without rewriting the logs.
+	pruned, err := pruneReflogs(r, indexSet(res.RemovedLines), opts.DryRun)
+	if err != nil {
+		return res, err
+	}
+	res.ReflogPruned = pruned
+
 	return res, nil
 }
 
@@ -196,6 +213,62 @@ func indexSet(ids []string) map[string]bool {
 		m[id] = true
 	}
 	return m
+}
+
+// entryResolves reports whether a reflog entry still names only commits that
+// survived collection. The zero ids on a creation or deletion marker are ignored.
+// An entry is considered dangling if it references any commit gc just collected —
+// that id no longer resolves — so gc drops the whole entry rather than leave a
+// reflog line pointing at a missing commit.
+func entryResolves(e repo.ReflogEntry, collected map[string]bool) bool {
+	for _, id := range []string{e.OldID, e.NewID} {
+		if id != repo.ZeroID && collected[id] {
+			return false // names a commit gc just collected: its id no longer resolves
+		}
+	}
+	return true
+}
+
+// pruneReflogs drops reflog entries that name any commit collected by this run,
+// so the reflog never lists an id that no longer resolves. collected is the set of
+// commit ids gc deleted. An entry is kept only when none of the real ids it names
+// were collected. A reflog whose entries are all dropped has its file removed. When
+// dryRun is set, only the count is returned and no file is rewritten. It reports
+// the number of entries pruned across every reflog.
+func pruneReflogs(r *repo.Repo, collected map[string]bool, dryRun bool) (int, error) {
+	if len(collected) == 0 {
+		return 0, nil
+	}
+	refs, err := r.ListReflogRefs()
+	if err != nil {
+		return 0, fmt.Errorf("list reflogs: %w", err)
+	}
+	pruned := 0
+	for _, ref := range refs {
+		entries, err := r.ReadReflog(ref)
+		if err != nil {
+			return 0, fmt.Errorf("read reflog %s: %w", ref, err)
+		}
+		kept := make([]repo.ReflogEntry, 0, len(entries))
+		dropped := 0
+		for _, e := range entries {
+			if entryResolves(e, collected) {
+				kept = append(kept, e)
+			} else {
+				dropped++
+			}
+		}
+		if dropped == 0 {
+			continue // nothing dangling in this log; leave it untouched
+		}
+		if !dryRun {
+			if err := r.RewriteReflog(ref, kept); err != nil {
+				return 0, fmt.Errorf("rewrite reflog %s: %w", ref, err)
+			}
+		}
+		pruned += dropped
+	}
+	return pruned, nil
 }
 
 // reflogRoots returns the commit ids named by reflog entries younger than grace,

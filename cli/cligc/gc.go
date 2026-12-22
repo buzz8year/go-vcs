@@ -20,8 +20,10 @@ import (
 // by a reset or a deleted branch is still named by its ref's reflog, so gc keeps
 // it while that entry is younger than --grace (default 90 days) and it stays
 // recoverable with `go-vcs reflog` and `go-vcs checkout <id>`; past the grace
-// period gc collects it. With --dry-run it prints the plan without deleting
-// anything; with --verbose it lists the specific ids removed.
+// period gc collects it and prunes any reflog entry that names a collected
+// commit, so `go-vcs reflog` never lists an id that no longer resolves. With
+// --dry-run it prints the plan (including the entries that would be pruned)
+// without deleting or rewriting anything; with --verbose it lists the removed ids.
 func Run(r *repo.Repo, args []string) error {
 	flags := args
 	if len(flags) > 0 {
@@ -78,7 +80,14 @@ func report(res gc.Result, dryRun, verbose bool) {
 	}
 	if len(res.ReflogKept) > 0 {
 		fmt.Printf("  kept by reflog (unreachable now, still recoverable within the grace period): %d commit(s)\n", len(res.ReflogKept))
-		fmt.Printf("  show them with `go-vcs reflog`; to reclaim now run `go-vcs gc --grace 0`.\n")
+	}
+	if res.ReflogPruned > 0 {
+		tense := "pruned"
+		if dryRun {
+			tense = "would prune"
+		}
+		fmt.Printf("  %s %d reflog entries whose commits were collected (their ids no longer resolve).\n",
+			tense, res.ReflogPruned)
 	}
 	if verbose {
 		for _, path := range res.RemovedLoose {

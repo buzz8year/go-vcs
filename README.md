@@ -210,9 +210,14 @@ a commit dropped by a `reset` or a deleted branch is kept — and reported as
 git's `gc.reflogExpire`); once an entry ages past it, the next `gc` reclaims the
 objects it only held up. Tune or bypass the window with `--grace <days>` (`-G`):
 `gc --grace 0` reclaims immediately, ignoring the reflog — the old, unrecoverable
-behaviour — so keep the default unless you mean it. The reflog files themselves are
-kept on purpose (they are small and are the recovery surface); `gc` does not prune
-them. Run `gc --dry-run` first to preview the sweep without touching anything.
+behaviour — so keep the default unless you mean it. While the grace window protects
+a commit, `gc` leaves the reflog untouched — protection is pure reachability, not
+cleanup. But once `gc` collects a commit, any reflog entry naming it is dangling:
+its id no longer resolves. So a hard or expired sweep **prunes** those entries,
+dropping every reflog line that references a collected commit, leaving `go-vcs
+reflog` a recovery surface that lists only commits that still exist. Run
+`gc --dry-run` first to preview the sweep — including the entries it would prune —
+without deleting or rewriting anything.
 
 
 ## Design
@@ -269,17 +274,18 @@ the object store once past the grace period, via `--grace 0`), keeps that same t
 when the default grace period protects it as a reflog-named commit, keeps
 staged-but-uncommitted blobs via the index root, honours `--dry-run`, and repacks a
 packfile that holds dead objects. The reflog is covered at the storage layer (every
-ref change appends an entry; a deleted branch keeps its log naming the dropped tip)
-and through `go-vcs reflog` / `core/reflog` (newest-first display, `ref@{n}`
-numbering, and resolving an entry to the id to recover).
+`gc --grace 0` bypasses the grace and collects the dropped commit, and gc then
+prunes the reflog entries that named it so no dangling id is left behind — covered
+in `core/gc` — and through `go-vcs reflog` / `core/reflog` (newest-first display,
+`ref@{n}` numbering, and resolving an entry to the id to recover).
 
 ## Limitations
 
 - `gc` is destructive and permanent once its grace window passes. The reflog grace
   only defers collection: past the default 90-day window, or with `gc --grace 0`, a
   sweep reclaims unreachable commits, objects, log lines, and packfiles with no
-  recovery path. The reflog files are never pruned, but once the objects are gone the
-  ids they name no longer resolve. Preview with `gc --dry-run` before sweeping.
+  recovery path. A collected commit is gone for good. Preview with `gc --dry-run`
+  before sweeping.
 - Merging is line-level, not hunk-aware: two branches editing different lines
   of the same file merge cleanly, and only the lines both sides changed
   differently conflict. But a side's change that overlaps the other's changed
@@ -357,5 +363,6 @@ Verified
 Garbage collection (gc/) — the append-only writer's counterpart:
 • `gc` walks every commit reachable from any branch tip, `HEAD`, and the staged blobs in `index.txt`, then deletes the unreachable ones: dead lines from `log.txt`, unreachable loose objects under `objects/`, and dead objects inside packfiles (by rebuilding the pack from only the live objects, or dropping a wholly-dead pack).
 • The index is a reachability root, so staged-but-uncommitted content is never collected; a commit named by a ref is kept even if its object can't be read (dangling refs reported, not fatal).
-• `--dry-run`/`-n` previews the plan without touching files; `--verbose`/`-v` lists the ids removed. `log.txt` is rewritten atomically.
-• `core/gc` holds the reachability walk and sweeps; `cli/cligc` parses flags and prints the report; wired into `command/`. Tests cover deleted-branch reclaim, index-rooted staged blobs, `--dry-run`, and pack repacking.
+• `--dry-run`/`-n` previews the plan (including the reflog entries a sweep would prune) without touching files; `--verbose`/`-v` lists the ids removed. `log.txt` is rewritten atomically.
+• A commit named by a reflog entry younger than the grace period (default `DefaultGrace`; `--grace 0` bypasses it) is treated as reachable, so a `reset`/branch-deletion drop stays recoverable while the window holds — and gc never prunes during it. Once gc collects a commit it prunes every reflog entry naming it, so `go-vcs reflog` lists only ids that still resolve.
+• `core/gc` holds the reachability walk and sweeps; `cli/cligc` parses flags and prints the report; wired into `command/`. Tests cover deleted-branch reclaim, index-rooted staged blobs, `--dry-run`, pack repacking, and reflog pruning of collected commits (and that the grace window leaves the reflog intact).
