@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go-vcs/core/commit"
@@ -16,19 +17,43 @@ import (
 	"go-vcs/storage/repo"
 )
 
-// Run handles "revert <commit>". The target may be a branch name, "HEAD", a
-// full commit id, or a unique commit-id prefix.
+// Run handles "revert [-m <parent-number>] <commit>". The target may be a
+// branch name, "HEAD", a full commit id, or a unique commit-id prefix. When the
+// target is a merge commit, -m selects which parent's history the inverse diff
+// is computed against (git's "mainline" semantics): the changes the merge
+// introduced relative to that parent are undone.
 func Run(r *repo.Repo, args []string) error {
-	if len(args) < 2 || args[1] == "" {
-		return fmt.Errorf("usage: go-vcs revert <commit>")
-	}
-	for _, a := range args[1:] {
-		if strings.HasPrefix(a, "-") {
-			return fmt.Errorf("unknown flag %q (revert takes no flags)", a)
+	// Parse flags and the target commit in one pass.
+	var parentNum int // 0 means "-m" was not given
+	var target string
+	for i := 1; i < len(args); {
+		a := args[i]
+		switch {
+		case a == "-m":
+			if i+1 >= len(args) {
+				return fmt.Errorf("revert: -m requires a parent number")
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				return fmt.Errorf("revert: -m requires a number, got %q", args[i])
+			}
+			if n < 1 {
+				return fmt.Errorf("revert: -m requires a parent number >= 1")
+			}
+			parentNum = n
+		case strings.HasPrefix(a, "-"):
+			return fmt.Errorf("unknown flag %q", a)
+		default:
+			if target != "" {
+				return fmt.Errorf("expected exactly one commit, got %q and %q", target, a)
+			}
+			target = a
 		}
+		i++
 	}
-	if len(args) > 2 {
-		return fmt.Errorf("expected exactly one commit, got %q", strings.Join(args[1:], " "))
+	if target == "" {
+		return fmt.Errorf("usage: go-vcs revert [-m <parent-number>] <commit>")
 	}
 
 	branch, err := r.Branch()
@@ -47,7 +72,7 @@ func Run(r *repo.Repo, args []string) error {
 		return fmt.Errorf("working tree is not clean (%s); commit your changes first", reason)
 	}
 
-	targetID, err := revert.ResolveTarget(r, args[1])
+	targetID, err := revert.ResolveTarget(r, target)
 	if err != nil {
 		return err
 	}
@@ -58,12 +83,23 @@ func Run(r *repo.Repo, args []string) error {
 	if !found {
 		return fmt.Errorf("commit %q not found in history", revert.ShortID(targetID))
 	}
-	if len(rec.Parents) > 1 {
-		return fmt.Errorf("revert of merge commit %s is not supported (no parent selection)", revert.ShortID(targetID))
-	}
-	parentID := ""
-	if len(rec.Parents) == 1 {
-		parentID = rec.Parents[0]
+
+	// Determine the "before" tree: the parent the inverse diff is computed
+	// against. For a non-merge commit that is the single parent. For a merge
+	// commit, -m selects which parent's history to revert against.
+	var parentID string
+	if parentNum > 0 {
+		if parentNum > len(rec.Parents) {
+			return fmt.Errorf("commit %s has only %d parent(s), cannot use -m %d", revert.ShortID(targetID), len(rec.Parents), parentNum)
+		}
+		parentID = rec.Parents[parentNum-1]
+	} else {
+		if len(rec.Parents) > 1 {
+			return fmt.Errorf("revert of merge commit %s requires -m <parent-number>", revert.ShortID(targetID))
+		}
+		if len(rec.Parents) == 1 {
+			parentID = rec.Parents[0]
+		}
 	}
 
 	baseID := commit.BaseCommitID(r)

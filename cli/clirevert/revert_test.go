@@ -179,8 +179,9 @@ func TestRunRevertRestoresModification(t *testing.T) {
 	}
 }
 
-// A merge commit (more than one parent) must be refused with a clear message.
-func TestRunRefusesMerge(t *testing.T) {
+// Reverting a merge commit without -m must be refused with a clear message
+// pointing at the parent-selection flag.
+func TestRunRefusesMergeWithoutM(t *testing.T) {
 	r := setup(t)
 	id1 := commitTree(t, r, map[string]string{"a.txt": "one"})
 	commitTree(t, r, map[string]string{"b.txt": "two"})
@@ -193,9 +194,9 @@ func TestRunRefusesMerge(t *testing.T) {
 		t.Fatalf("CreateWithParents: %v", err)
 	}
 	if err := Run(r, []string{"revert", mergeID}); err == nil {
-		t.Fatal("reverting a merge commit: expected error, got nil")
-	} else if !strings.Contains(err.Error(), "merge commit") {
-		t.Errorf("error = %q, want mention of merge commit", err.Error())
+		t.Fatal("reverting a merge commit without -m: expected error, got nil")
+	} else if !strings.Contains(err.Error(), "merge commit") || !strings.Contains(err.Error(), "-m") {
+		t.Errorf("error = %q, want mention of merge commit and -m", err.Error())
 	}
 }
 
@@ -222,5 +223,122 @@ func TestRunNothingToRevert(t *testing.T) {
 	}
 	if after := headID(t, r); after != before {
 		t.Errorf("HEAD moved (%s -> %s) on a no-op revert", before[:7], after[:7])
+	}
+}
+
+// commitTreeAt stages a tree (without committing) so a merge commit can be
+// built with a chosen tree via commit.CreateWithParents.
+func commitTreeAt(t *testing.T, r *repo.Repo, files map[string]string) {
+	t.Helper()
+	var paths []string
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	var entries []add.Entry
+	for _, p := range paths {
+		if err := os.WriteFile(filepath.Join(".", p), []byte(files[p]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h, err := object.Write(r, object.TypeBlob, []byte(files[p]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, add.Entry{Path: p, Hash: h.String()})
+	}
+	if err := add.Save(r, entries); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A merge commit reverted with -m <n> must compute the inverse diff against the
+// n-th parent's tree (git's "mainline" semantics).
+func TestRunRevertMergeWithM(t *testing.T) {
+	r := setup(t)
+	// P1: tree {a.txt: "one"}
+	id1 := commitTree(t, r, map[string]string{"a.txt": "one"})
+	// P2: tree {b.txt: "two"}
+	id2 := commitTree(t, r, map[string]string{"b.txt": "two"})
+	// Merge commit M with tree {a.txt: "one", b.txt: "two"}, parents [id1, id2].
+	commitTreeAt(t, r, map[string]string{"a.txt": "one", "b.txt": "two"})
+	mergeID, err := commit.CreateWithParents(r, "merge", []string{id1, id2})
+	if err != nil {
+		t.Fatalf("CreateWithParents: %v", err)
+	}
+
+	// Revert M with -m 1: before = P1's tree {a.txt: one}, after = M's tree
+	// {a.txt: one, b.txt: two}. Inverse: b.txt was added → delete b.txt.
+	// Result: {a.txt: one}.
+	out := capture(t, func() error { return Run(r, []string{"revert", "-m", "1", mergeID}) })
+	if !strings.Contains(out, "reverted") {
+		t.Fatalf("output = %q, want 'reverted'", out)
+	}
+	head := headID(t, r)
+	if head == mergeID {
+		t.Fatal("HEAD did not move to the revert commit")
+	}
+	// Verify the result: a.txt=one, b.txt deleted.
+	data, err := os.ReadFile(filepath.Join(".", "a.txt"))
+	if err != nil {
+		t.Fatalf("reading a.txt: %v", err)
+	}
+	if string(data) != "one" {
+		t.Errorf("a.txt = %q, want 'one'", data)
+	}
+	if _, err := os.Stat(filepath.Join(".", "b.txt")); !os.IsNotExist(err) {
+		t.Error("b.txt still exists, want it deleted")
+	}
+}
+
+// -m with an out-of-range parent number must be rejected.
+func TestRunRevertMergeInvalidParentNumber(t *testing.T) {
+	r := setup(t)
+	id1 := commitTree(t, r, map[string]string{"a.txt": "one"})
+	commitTree(t, r, map[string]string{"b.txt": "two"})
+	id2 := headID(t, r)
+	mergeID, err := commit.CreateWithParents(r, "merge", []string{id1, id2})
+	if err != nil {
+		t.Fatalf("CreateWithParents: %v", err)
+	}
+	// -m 3 is out of range (the merge has only two parents).
+	if err := Run(r, []string{"revert", "-m", "3", mergeID}); err == nil {
+		t.Fatal("revert -m 3: expected error, got nil")
+	} else if !strings.Contains(err.Error(), "parent") {
+		t.Errorf("error = %q, want mention of parent", err.Error())
+	}
+}
+
+// -m with a non-numeric argument must be rejected.
+func TestRunRevertMergeNonNumeric(t *testing.T) {
+	r := setup(t)
+	id1 := commitTree(t, r, map[string]string{"a.txt": "one"})
+	commitTree(t, r, map[string]string{"b.txt": "two"})
+	id2 := headID(t, r)
+	mergeID, err := commit.CreateWithParents(r, "merge", []string{id1, id2})
+	if err != nil {
+		t.Fatalf("CreateWithParents: %v", err)
+	}
+	// -m with a non-numeric argument.
+	if err := Run(r, []string{"revert", "-m", "abc", mergeID}); err == nil {
+		t.Fatal("revert -m abc: expected error, got nil")
+	} else if !strings.Contains(err.Error(), "number") {
+		t.Errorf("error = %q, want mention of number", err.Error())
+	}
+}
+
+// -m with no argument must be rejected.
+func TestRunRevertMergeMissingNumber(t *testing.T) {
+	r := setup(t)
+	id1 := commitTree(t, r, map[string]string{"a.txt": "one"})
+	commitTree(t, r, map[string]string{"b.txt": "two"})
+	id2 := headID(t, r)
+	if _, err := commit.CreateWithParents(r, "merge", []string{id1, id2}); err != nil {
+		t.Fatalf("CreateWithParents: %v", err)
+	}
+	// -m with no argument.
+	if err := Run(r, []string{"revert", "-m"}); err == nil {
+		t.Fatal("revert -m (no number): expected error, got nil")
+	} else if !strings.Contains(err.Error(), "number") {
+		t.Errorf("error = %q, want mention of number", err.Error())
 	}
 }

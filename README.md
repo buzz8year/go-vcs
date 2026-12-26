@@ -42,7 +42,7 @@ go-vcs checkout -b topic        # create and switch in one step
 go-vcs merge feature            # bring another branch into this one
 go-vcs diff                     # staged changes vs the current commit
 go-vcs checkout 1c8a53…         # switch straight to a commit (detached HEAD)
-go-vcs revert <commit>          # undo a commit by writing a new inverse commit
+go-vcs revert [-m <parent-number>] <commit>   # undo a commit (or a merge's mainline)
 go-vcs reset --hard <commit>    # move the branch back, discarding later changes
 ```
 
@@ -62,7 +62,7 @@ go-vcs reset --hard <commit>    # move the branch back, discarding later changes
 | `branch`   | List, create, and delete branches.                       |
 | `merge`    | Three-way merge of a branch or commit, with conflict markers; fast-forward when possible. |
 | `reset`    | Undo commits by moving the branch back (`--soft`/`--mixed`/`--hard`). |
-| `revert`    | undo a commit by replaying its inverse as a new commit |
+| `revert`    | Undo a commit by replaying its inverse as a new commit; `-m <n>` picks the mainline parent when reverting a merge. |
 | `reflog`   | Show the history of ref changes (newest-first, `ref@{n}`), to recover a dropped commit. |
 | `gc`        | Reclaim commits and objects no branch, HEAD, index, or recent reflog entry can reach (`--grace <days>`, default 90; `--dry-run` to preview). |
 
@@ -156,8 +156,15 @@ inverse, leaving history append-only. This is the safe way to undo a commit
 that is already in the log: nothing moves backwards. Revert requires a clean
 working tree and a checked-out branch; if a file the target commit changed has
 since been edited further on HEAD, revert reports a conflict and makes no
-change rather than clobbering the later work. Reverting a merge commit (no
-parent selection) is not supported.
+change rather than clobbering the later work. Reverting a merge commit is
+supported: `-m <parent-number>` selects which parent's history the inverse diff
+is computed against (git's "mainline" semantics), undoing the changes the merge
+introduced relative to that parent.
+
+Undo is supported locally: `reset` moves a branch back and `revert`
+writes an inverse commit. Reverting a merge commit is supported via
+`-m <parent-number>`, which selects the parent whose history the inverse diff
+is computed against.
 
 ### Garbage collection: reclaiming what nothing can reach
 
@@ -286,6 +293,7 @@ in `core/gc` — and through `go-vcs reflog` / `core/reflog` (newest-first displ
   sweep reclaims unreachable commits, objects, log lines, and packfiles with no
   recovery path. A collected commit is gone for good. Preview with `gc --dry-run`
   before sweeping.
+
 - Merging is line-level, not hunk-aware: two branches editing different lines
   of the same file merge cleanly, and only the lines both sides changed
   differently conflict. But a side's change that overlaps the other's changed
@@ -293,14 +301,14 @@ in `core/gc` — and through `go-vcs reflog` / `core/reflog` (newest-first displ
   still conflicts, and moves/reorders of lines are not detected. Files with no
   common ancestor (an add/add) or that one side deleted fall back to a
   whole-file conflict.
+
 - Ancestry follows first parents, so the common-ancestor search is exact for
   simple histories but can pick the newest shared commit on deeply
   criss-cross merges instead of the true merge base.
 
 - There is no remote interaction (no push/pull/fetch), no rebase, and no
-  stash. Undo is supported locally: `reset` moves a branch back and `revert`
-  writes an inverse commit, though reverting a merge commit (no `-m` parent
-  selection) is not supported.
+  stash. 
+
 - Untracked files are invisible: `status` reports only tracked paths, so new
   files must be `add`ed by name.
 

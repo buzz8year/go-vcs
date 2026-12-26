@@ -44,7 +44,7 @@ var commands = []Command{
 	{Name: "branch", Description: "List, create, or delete branches.", Handler: clibranch.Run},
 	{Name: "merge", Description: "Merge a branch or commit into the current one.", Handler: climerge.Run},
 	{Name: "reset", Description: "Undo commits by moving the branch back (--soft/--mixed/--hard).", Handler: clireset.Run},
-	{Name: "revert", Description: "Undo a commit by writing a new commit that inverts it.", Handler: clirevert.Run},
+	{Name: "revert", Description: "Undo a commit by writing a new commit that inverts it (-m <n> selects a parent for merges).", Handler: clirevert.Run},
 	{Name: "diff", Description: "Show staged changes (diff --worktree: working vs staged).", Handler: clidiff.Run},
 	{Name: "gc", Description: "Reclaim commits and objects no branch, HEAD, or the index can reach.", Handler: cligc.Run},
 	{Name: "reflog", Description: "Show the history of ref changes (recover a dropped commit).", Handler: clireflog.Run},
